@@ -22,3 +22,6 @@ playwright-report/
 # Historical mockups may show personal profile details.
 design/**/*.png
 design/concepts/prompts.md
+
+# Per-task git worktrees used by the agent team
+.worktrees/

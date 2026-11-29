@@ -25,22 +25,22 @@ The `probe:*`, `connect` and `start:agent` scripts call real accounts or service
 
 ## Team
 
-| Bot | Model · reasoning | Role |
+| Bot (OpenMausBot name) | Model · reasoning | Role |
 |---|---|---|
-| Lead | Claude Sonnet 5.5 · medium (high for phase planning) | Turns the human's goal into a spec and task list, assigns tasks, integrates, reports |
-| Backend builder | Codex GPT-6.2 Sol · medium (high for hard tasks) | `src/`, data model, API, source adapters, tests |
-| UI builder | Claude Sonnet 5.5 · medium | `web/` screens and styles, following the theme spec |
-| Reviewer A | Claude Opus 5.5 · high | Reviews Codex-written changes |
-| Reviewer B | Codex GPT-6.2 Sol · high | Reviews Claude-written changes |
-| QA | Codex GPT-6.1 Terra · medium | Tests, typecheck, screenshots (light, dark, 375px) |
-| Researcher | Claude Haiku 5.5 · medium | Source APIs, terms of use, limits; only when asked |
+| Lead — **Rayis (Lead)** (Chief) | Claude Sonnet 5.5 · medium (high for phase planning) | Turns the human's goal into a spec and task list, assigns tasks, integrates, reports |
+| Backend builder — **Aachaar (Backend)** | Codex GPT-6.2 Sol · medium (high for hard tasks) | `src/`, data model, API, source adapters, tests |
+| UI builder — **Rang (UI)** | Claude Sonnet 5.5 · medium | `web/` screens and styles, following the theme spec |
+| Reviewer A — **Joghd (BE review)** | Claude Opus 5.5 · high | Reviews Codex-written changes |
+| Reviewer B — **Irad (UI review)** | Codex GPT-6.2 Sol · high | Reviews Claude-written changes |
+| QA — **Aks (QA)** | Codex GPT-6.1 Terra · medium | Tests, typecheck, screenshots (light, dark, 375px) |
+| Researcher — **Moosh (Research)** | Claude Haiku 5.5 · medium | Source APIs, terms of use, limits; only when asked |
 
 Never use `max` or `ultra` reasoning.
 
 ## Workflow
 
 1. **Plan.** The Lead writes a short spec: goal, scope, files, acceptance checks, and one task per builder. **The human approves it before work starts.**
-2. **Build.** Each task gets its own branch `feat/<task>` in its own git worktree (`git worktree add ../karva-worktrees/<task> -b feat/<task>`). Two active tasks never edit the same files. If they must, the Lead orders them. In a new worktree run `npm install`. The app there starts with its own empty `.data/`, never the user's real one. Give each worktree its own port, e.g. `JOB_AGENT_PORT=4174 npm run dev -- --no-open`.
+2. **Build.** Each task gets its own branch `feat/<task>` in its own git worktree inside the repo (`git worktree add .worktrees/<task> -b feat/<task>`; `.worktrees/` is git-ignored). Two active tasks never edit the same files. If they must, the Lead orders them. In a new worktree run `npm install`. The app there starts with its own empty `.data/`, never the user's real one. Give each worktree its own port, e.g. `JOB_AGENT_PORT=4174 npm run dev -- --no-open`.
 3. **Review.** The reviewer from the other model family checks `git diff main...feat/<task>` against the spec. At most two fix rounds; then the Lead decides.
 4. **QA.** Run `npm test` and `npm run typecheck`; for UI changes, screenshot the affected screens in light, dark and at 375px width and compare with the theme spec.
 5. **Report.** The Lead summarises what changed, what was verified and what is left. **The human approves the merge.**
