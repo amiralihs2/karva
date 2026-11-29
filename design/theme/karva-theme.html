@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Karva Theme</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Vazirmatn:wght@500&display=swap" rel="stylesheet">
+<style>
+/* ===================== Karva theme tokens ===================== */
+:root {
+  /* Color — warm neutrals, one accent, semantic states */
+  --bg: #F7F4EF;            /* page */
+  --surface: #FFFFFF;       /* cards, top bar */
+  --surface-2: #FAF8F5;     /* subtle fills inside cards */
+  --surface-hover: #F3EFE9;
+  --border: #E8E2D9;        /* hairlines */
+  --border-strong: #D5CCBF; /* inputs, secondary buttons */
+  --text: #1C1714;          /* primary text */
+  --text-2: #5C534B;        /* secondary text */
+  --text-3: #756B61;        /* labels, meta, timestamps */
+  --accent: #B4472F;        /* the only "act now" colour */
+  --accent-hover: #9C3B25;
+  --accent-soft: #F7E8E2;
+  --success: #2E7A4C;
+  --success-soft: #E5F1E9;
+  --draft: #8A5A12;
+  --draft-soft: #F6EDDA;
+  --focus: 0 0 0 3px rgba(180, 71, 47, .25);
+
+  /* Type — one family, five sizes, three weights */
+  --font: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --fs-xs: 12px;   /* labels, badges, timestamps */
+  --fs-sm: 13px;   /* secondary text, table cells */
+  --fs-md: 14px;   /* body, buttons */
+  --fs-lg: 16px;   /* card titles, key values */
+  --fs-xl: 22px;   /* page title (one per screen) */
+
+  /* Space — 4px grid */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 20px; --s6: 24px; --s8: 32px;
+
+  /* Radius — two shapes + pill for badges only */
+  --r-control: 8px;   /* buttons, inputs, tabs, icon buttons */
+  --r-card: 12px;     /* cards, panels */
+  --r-pill: 999px;    /* status badges, progress */
+
+  --shadow-card: 0 1px 2px rgba(28, 23, 20, .04);
+  --ease-out: cubic-bezier(.23, 1, .32, 1);
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 400 var(--fs-md)/1.5 var(--font);
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "cv11", "ss01";
+}
+.num { font-variant-numeric: tabular-nums; }
+a { color: inherit; }
+svg { display: block; }
+
+/* ===================== Components ===================== */
+.btn {
+  display: inline-flex; align-items: center; gap: var(--s2);
+  height: 36px; padding: 0 var(--s4);
+  border-radius: var(--r-control); border: 1px solid transparent;
+  font: 500 var(--fs-md)/1 var(--font); cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 120ms var(--ease-out);
+}
+.btn:active { transform: scale(.97); }
+.btn:focus-visible { outline: none; box-shadow: var(--focus); }
+.btn-primary { background: var(--accent); color: #fff; }
+.btn-secondary { background: var(--surface); color: var(--text); border-color: var(--border-strong); }
+.btn-ghost { background: transparent; color: var(--text-2); }
+.btn-sm { height: 30px; padding: 0 var(--s3); font-size: var(--fs-sm); }
+@media (hover: hover) and (pointer: fine) {
+  .btn-primary:hover { background: var(--accent-hover); }
+  .btn-secondary:hover { background: var(--surface-hover); }
+  .btn-ghost:hover { background: var(--surface-hover); color: var(--text); }
+  .icon-btn:hover { background: var(--success-soft); color: var(--success); }
+  .nav a:hover { color: var(--text); }
+  .tab:hover { color: var(--text); }
+}
+.kbd {
+  font: 500 11px/1 var(--font); padding: 3px 5px; border-radius: 4px;
+  background: rgba(0,0,0,.06); color: var(--text-3);
+}
+.btn-primary .kbd { background: rgba(255,255,255,.18); color: rgba(255,255,255,.85); }
+
+.badge {
+  display: inline-flex; align-items: center; height: 22px; padding: 0 var(--s2);
+  border-radius: var(--r-pill); font: 500 var(--fs-xs)/1 var(--font);
+}
+.badge-draft { background: var(--draft-soft); color: var(--draft); }
+.badge-ok { background: var(--success-soft); color: var(--success); }
+
+.icon-btn {
+  width: 30px; height: 30px; display: grid; place-items: center;
+  border: 0; border-radius: var(--r-control); background: transparent; color: var(--text-3);
+  cursor: pointer; transition: background-color 150ms ease, color 150ms ease, transform 120ms var(--ease-out);
+}
+.icon-btn:active { transform: scale(.94); }
+
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r-card); box-shadow: var(--shadow-card);
+}
+.card-head {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--s4);
+  padding: var(--s5) var(--s6);
+}
+.card-title { margin: 0; font-size: var(--fs-lg); font-weight: 600; letter-spacing: -.01em; }
+.card-sub { margin: 2px 0 0; font-size: var(--fs-sm); color: var(--text-2); }
+.label {
+  font-size: var(--fs-xs); font-weight: 600; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--text-3);
+}
+
+/* ===================== Layout ===================== */
+.wrap { max-width: 1200px; margin: 0 auto; padding: 0 var(--s6); }
+
+.topbar { background: var(--surface); border-bottom: 1px solid var(--border); }
+.topbar .wrap { height: 56px; display: flex; align-items: center; gap: var(--s8); }
+.brand { display: flex; align-items: baseline; gap: 6px; text-decoration: none; }
+.brand b { font-size: 18px; font-weight: 700; letter-spacing: -.03em; }
+.brand span { font: 500 13px/1 "Vazirmatn", sans-serif; color: var(--text-3); }
+.nav { display: flex; gap: var(--s1); }
+.nav a {
+  text-decoration: none; color: var(--text-2); font-weight: 500;
+  padding: 6px var(--s3); border-radius: var(--r-control); transition: color 150ms ease;
+}
+.nav a[aria-current="page"] { color: var(--text); background: var(--surface-hover); }
+.conn { margin-left: auto; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); }
+
+main.wrap { padding-top: var(--s8); padding-bottom: var(--s8); display: grid; gap: var(--s6); }
+
+/* Review card */
+.progress { display: flex; align-items: center; gap: var(--s3); font-size: var(--fs-sm); color: var(--text-2); }
+.bar { width: 160px; height: 6px; border-radius: var(--r-pill); background: #EFE9E0; overflow: hidden; }
+.bar i {
+  display: block; height: 100%; background: var(--accent); border-radius: inherit;
+  transform-origin: left; transform: scaleX(calc(1 / 19));
+  transition: transform 300ms var(--ease-out);
+}
+
+.tabs { display: flex; gap: var(--s6); padding: 0 var(--s6); border-bottom: 1px solid var(--border); }
+.tab {
+  position: relative; padding: var(--s2) 0 var(--s3); background: none; border: 0; cursor: pointer;
+  font: 500 var(--fs-sm)/1 var(--font); color: var(--text-2); transition: color 150ms ease;
+}
+.tab .num { color: var(--text-3); margin-left: 4px; font-weight: 400; }
+.tab[aria-selected="true"] { color: var(--text); }
+.tab[aria-selected="true"]::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
+  background: var(--accent); border-radius: 2px;
+}
+
+.review { display: grid; grid-template-columns: 1fr 1fr; }
+.review > div { padding: var(--s6); }
+.review > div + div { border-left: 1px solid var(--border); background: var(--surface-2); }
+.fields { margin: var(--s3) 0 0; display: grid; grid-template-columns: 120px 1fr; row-gap: var(--s2); }
+.fields dt { color: var(--text-3); font-size: var(--fs-sm); }
+.fields dd { margin: 0; font-weight: 500; }
+blockquote {
+  margin: var(--s3) 0 var(--s3); padding-left: var(--s3);
+  border-left: 2px solid var(--border-strong); color: var(--text-2);
+}
+blockquote p { margin: 0; }
+mark { background: var(--accent-soft); color: var(--text); border-radius: 3px; padding: 0 2px; }
+.link { font-size: var(--fs-sm); font-weight: 500; color: var(--accent); text-decoration: none; }
+.link:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+.card-foot {
+  display: flex; align-items: center; gap: var(--s2);
+  padding: var(--s4) var(--s6); border-top: 1px solid var(--border);
+}
+.card-foot .spacer { flex: 1; }
+
+/* Lower grid */
+.grid { display: grid; grid-template-columns: 2fr 1fr; gap: var(--s6); align-items: start; }
+table { width: 100%; border-collapse: collapse; }
+td { padding: 0 var(--s6); height: 48px; border-top: 1px solid var(--border); font-size: var(--fs-sm); }
+td.name { font-size: var(--fs-md); font-weight: 500; color: var(--text); white-space: nowrap; }
+td.de { color: var(--text-2); }
+td.status, td.act { width: 1%; white-space: nowrap; }
+td.act { padding-left: 0; padding-right: var(--s4); }
+.note {
+  display: flex; justify-content: space-between; align-items: center; gap: var(--s4);
+  padding: var(--s3) var(--s6); border-top: 1px solid var(--border);
+  font-size: var(--fs-sm); color: var(--text-2);
+}
+
+.activity { list-style: none; margin: 0; padding: 0 var(--s6) var(--s5); }
+.activity li { display: flex; align-items: center; gap: var(--s3); height: 36px; }
+.activity li .dot { background: var(--border-strong); }
+.activity time { margin-left: auto; font-size: var(--fs-xs); color: var(--text-3); }
+
+/* Theme sheet */
+.sheet { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--s6); padding: var(--s6); }
+.sheet h3 { margin: 0 0 var(--s3); }
+.swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--s2); }
+.sw { height: 36px; border-radius: var(--r-control); border: 1px solid var(--border); }
+.sw-l { font-size: 11px; color: var(--text-3); margin-top: 4px; }
+.stack { display: grid; gap: var(--s2); justify-items: start; }
+.radius { display: flex; gap: var(--s3); align-items: end; }
+.radius div { width: 56px; height: 40px; border: 1px solid var(--border-strong); background: var(--surface-2); }
+
+@media (max-width: 900px) {
+  .wrap { padding: 0 var(--s4); }
+  main.wrap > *, .grid > * { min-width: 0; }
+  .card-head { flex-wrap: wrap; padding: var(--s4); }
+  .bar { width: 96px; }
+  .tabs, .review > div, .card-foot, .note, .activity { padding-left: var(--s4); padding-right: var(--s4); }
+  td { padding: 0 var(--s4); }
+  .card-foot { flex-wrap: wrap; }
+  .card-foot .kbd { display: none; }
+  .grid, .review, .sheet { grid-template-columns: 1fr; }
+  .review > div + div { border-left: 0; border-top: 1px solid var(--border); }
+  .nav { display: none; }
+  .tabs { overflow-x: auto; }
+  td.de { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn, .icon-btn, .bar i { transition: none; }
+  .btn:active, .icon-btn:active { transform: none; }
+}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="wrap">
+    <a class="brand" href="#"><b>Karva</b><span>کاروا</span></a>
+    <nav class="nav" aria-label="Main">
+      <a href="#" aria-current="page">Home</a>
+      <a href="#">Profile</a>
+      <a href="#">Search tracks</a>
+      <a href="#">Opportunities</a>
+      <a href="#">Settings</a>
+    </nav>
+    <button class="btn btn-ghost btn-sm conn" title="Connected to ChatGPT Plus">
+      <span class="dot"></span>ChatGPT
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <!-- Profile review -->
+  <section class="card" aria-labelledby="review-title">
+    <div class="card-head">
+      <div>
+        <h1 class="card-title" id="review-title">Finish your profile</h1>
+        <p class="card-sub">Confirm what Karva extracted from your CV.</p>
+      </div>
+      <div class="progress"><span class="num">1 / 19</span><div class="bar"><i></i></div></div>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <button class="tab" role="tab">Basics<span class="num">0/2</span></button>
+      <button class="tab" role="tab">Experience<span class="num">0/7</span></button>
+      <button class="tab" role="tab" aria-selected="true">Education<span class="num">1/3</span></button>
+      <button class="tab" role="tab">Skills<span class="num">0/4</span></button>
+      <button class="tab" role="tab">Languages<span class="num">0/3</span></button>
+    </div>
+
+    <div class="review">
+      <div>
+        <div class="label">Extracted</div>
+        <dl class="fields">
+          <dt>Degree</dt><dd>M.Sc. Medical Engineering</dd>
+          <dt>Focus</dt><dd>Medical Image and Data Processing</dd>
+          <dt>Institution</dt><dd>FAU Erlangen-Nuremberg</dd>
+          <dt>Period</dt><dd class="num">Oct 2023 – present</dd>
+        </dl>
+      </div>
+      <div>
+        <div class="label">From your CV</div>
+        <blockquote>
+          <p><mark>M.Sc. Medical Engineering</mark> — <mark>Medical Image and Data Processing</mark></p>
+          <p><mark>FAU Erlangen-Nuremberg</mark>, Germany · <mark class="num">Oct 2023 – Present</mark></p>
+        </blockquote>
+        <a class="link" href="#">Open CV, page 2</a>
+      </div>
+    </div>
+
+    <div class="card-foot">
+      <button class="btn btn-primary">Confirm <span class="kbd">↵</span></button>
+      <button class="btn btn-secondary">Edit <span class="kbd">E</span></button>
+      <button class="btn btn-ghost">Skip <span class="kbd">→</span></button>
+      <span class="spacer"></span>
+      <button class="btn btn-ghost">Review all
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+      </button>
+    </div>
+  </section>
+
+  <div class="grid">
+    <!-- Search tracks -->
+    <section class="card" aria-labelledby="tracks-title">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title" id="tracks-title">Search tracks</h2>
+          <p class="card-sub">Working student · Germany</p>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-ghost btn-sm">Edit</button>
+          <button class="btn btn-secondary btn-sm">Approve all</button>
+        </div>
+      </div>
+      <table>
+        <tbody>
+          <tr><td class="name">Data engineering</td><td class="de">Werkstudent Data Engineering</td><td class="status"><span class="badge badge-draft">Draft</span></td>
+            <td class="act"><button class="icon-btn" aria-label="Approve Data engineering"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></button></td></tr>
+          <tr><td class="name">Clinical data</td><td class="de">Werkstudent klinisches Datenmanagement</td><td class="status"><span class="badge badge-draft">Draft</span></td>
+            <td class="act"><button class="icon-btn" aria-label="Approve Clinical data"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></button></td></tr>
+          <tr><td class="name">Data analytics</td><td class="de">Werkstudent Datenanalyse</td><td class="status"><span class="badge badge-ok">Approved</span></td>
+            <td class="act"><button class="icon-btn" aria-label="More for Data analytics"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button></td></tr>
+          <tr><td class="name">Applied AI</td><td class="de">Werkstudent KI-Anwendungen</td><td class="status"><span class="badge badge-draft">Draft</span></td>
+            <td class="act"><button class="icon-btn" aria-label="Approve Applied AI"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></button></td></tr>
+        </tbody>
+      </table>
+      <div class="note">
+        <span>Search unlocks after essentials are reviewed.</span>
+        <a class="link" href="#">Search anyway</a>
+      </div>
+    </section>
+
+    <!-- Activity -->
+    <section class="card" aria-labelledby="activity-title">
+      <div class="card-head">
+        <h2 class="card-title" id="activity-title">Activity</h2>
+        <span class="label">1 Nov</span>
+      </div>
+      <ul class="activity">
+        <li><span class="dot"></span>CV imported<time class="num">21:50</time></li>
+        <li><span class="dot"></span>Profile and tracks drafted<time class="num">21:51</time></li>
+      </ul>
+    </section>
+  </div>
+
+  <!-- Theme reference -->
+  <section class="card" aria-labelledby="theme-title">
+    <div class="card-head">
+      <div>
+        <h2 class="card-title" id="theme-title">Theme reference</h2>
+        <p class="card-sub">Every screen uses only these tokens.</p>
+      </div>
+    </div>
+    <div class="sheet" style="border-top:1px solid var(--border)">
+      <div>
+        <h3 class="label">Colour</h3>
+        <div class="swatches">
+          <div><div class="sw" style="background:var(--bg)"></div><div class="sw-l">bg</div></div>
+          <div><div class="sw" style="background:var(--surface)"></div><div class="sw-l">surface</div></div>
+          <div><div class="sw" style="background:var(--surface-2)"></div><div class="sw-l">surface-2</div></div>
+          <div><div class="sw" style="background:var(--border)"></div><div class="sw-l">border</div></div>
+          <div><div class="sw" style="background:var(--text)"></div><div class="sw-l">text</div></div>
+          <div><div class="sw" style="background:var(--text-2)"></div><div class="sw-l">text-2</div></div>
+          <div><div class="sw" style="background:var(--text-3)"></div><div class="sw-l">text-3</div></div>
+          <div><div class="sw" style="background:var(--accent)"></div><div class="sw-l">accent</div></div>
+        </div>
+      </div>
+      <div>
+        <h3 class="label">Type</h3>
+        <div class="stack">
+          <div style="font-size:var(--fs-xl);font-weight:600;letter-spacing:-.02em">Page title 22</div>
+          <div style="font-size:var(--fs-lg);font-weight:600">Card title 16</div>
+          <div>Body 14</div>
+          <div style="font-size:var(--fs-sm);color:var(--text-2)">Secondary 13</div>
+          <div class="label">Label 12</div>
+        </div>
+      </div>
+      <div>
+        <h3 class="label">Shape</h3>
+        <div class="radius">
+          <div style="border-radius:var(--r-control)"></div>
+          <div style="border-radius:var(--r-card)"></div>
+          <span class="badge badge-ok">pill</span>
+        </div>
+        <div class="sw-l" style="margin-top:8px">8 controls · 12 cards · pill = badges only</div>
+      </div>
+      <div>
+        <h3 class="label">Controls</h3>
+        <div class="stack">
+          <button class="btn btn-primary">Primary</button>
+          <button class="btn btn-secondary">Secondary</button>
+          <button class="btn btn-ghost">Ghost</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+</body>
+</html>

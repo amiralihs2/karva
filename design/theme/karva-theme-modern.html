@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Karva Modern Theme</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Vazirmatn:wght@500&display=swap" rel="stylesheet">
+<style>
+/* ===================== Karva modern theme tokens ===================== */
+:root {
+  color-scheme: light;
+  /* Palette: Prisma — ink teal (Cool Grey 90) + orange, with yellow and aqua for states */
+  /* Neutrals (slightly teal-tinted) */
+  --bg: #F5F7F8;
+  --surface: #FFFFFF;
+  --surface-2: #F1F5F6;
+  --surface-hover: #E9EFF1;
+  --segment: #E8EEF0;
+  --border: rgba(20, 32, 42, .09);
+  --border-strong: rgba(20, 32, 42, .16);
+  --text: #14202A;
+  --text-2: #4A5A63;
+  --text-3: #62727B;
+  /* Primary action = ink teal; brand accent = Karva orange */
+  --primary: #243D4A;
+  --primary-hover: #1A2F3A;
+  --on-primary: #FFFFFF;
+  --accent: #D57A45;        /* brand: progress, highlights, active indicator */
+  --accent-text: #A8521F;   /* accent used as text (links) */
+  --accent-soft: rgba(213, 122, 69, .16);
+  --glow: rgba(135, 182, 193, .22);   /* light aqua */
+  /* Status */
+  --success: #2F6672;  --success-soft: rgba(135, 182, 193, .26);   /* approved: teal on aqua */
+  --draft: #7A5A00;    --draft-soft: rgba(227, 176, 50, .22);      /* draft: on sunburst yellow */
+  --focus: 0 0 0 3px rgba(213, 122, 69, .32);
+  --logo-a: #E3B032; --logo-b: #D57A45;
+
+  /* Type */
+  --font: "Geist", ui-sans-serif, system-ui, sans-serif;
+  --mono: "Geist Mono", ui-monospace, SFMono-Regular, monospace;
+  --fs-xs: 12px; --fs-sm: 13px; --fs-md: 14px; --fs-lg: 16px; --fs-xl: 28px;
+
+  /* Space (4px grid) */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 20px; --s6: 24px; --s8: 32px; --s10: 40px;
+
+  /* Radius (nested: inner = outer − padding) */
+  --r-xs: 6px;    /* kbd, highlights */
+  --r-sm: 8px;    /* items inside segmented controls, icon buttons */
+  --r-md: 10px;   /* buttons, inputs */
+  --r-lg: 16px;   /* cards */
+  --r-pill: 999px;
+
+  /* Elevation */
+  --shadow-xs: 0 1px 2px rgba(20, 32, 42, .06);
+  --shadow-card: 0 1px 2px rgba(20, 32, 42, .05), 0 8px 24px -12px rgba(20, 32, 42, .12);
+  --shadow-btn: inset 0 1px 0 rgba(255, 255, 255, .14), 0 1px 2px rgba(20, 32, 42, .24);
+
+  --ease-out: cubic-bezier(.23, 1, .32, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0E171C; --surface: #15222A; --surface-2: #1A2A33; --surface-hover: #20323C; --segment: #182630;
+    --border: rgba(255, 255, 255, .08); --border-strong: rgba(255, 255, 255, .16);
+    --text: #E8EEF0; --text-2: #A7B6BD; --text-3: #8A9BA3;
+    --primary: #E8EEF0; --primary-hover: #FFFFFF; --on-primary: #0E171C;
+    --accent: #E8935F; --accent-text: #F0A877; --accent-soft: rgba(232, 147, 95, .18); --glow: rgba(135, 182, 193, .10);
+    --success: #87B6C1; --success-soft: rgba(135, 182, 193, .16);
+    --draft: #E3B032; --draft-soft: rgba(227, 176, 50, .14);
+    --focus: 0 0 0 3px rgba(232, 147, 95, .35);
+    --shadow-card: 0 1px 0 rgba(255, 255, 255, .03) inset, 0 8px 24px -12px rgba(0, 0, 0, .6);
+    --shadow-btn: inset 0 1px 0 rgba(255, 255, 255, .4), 0 1px 2px rgba(0, 0, 0, .4);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0E171C; --surface: #15222A; --surface-2: #1A2A33; --surface-hover: #20323C; --segment: #182630;
+  --border: rgba(255, 255, 255, .08); --border-strong: rgba(255, 255, 255, .16);
+  --text: #E8EEF0; --text-2: #A7B6BD; --text-3: #8A9BA3;
+  --primary: #E8EEF0; --primary-hover: #FFFFFF; --on-primary: #0E171C;
+  --accent: #E8935F; --accent-text: #F0A877; --accent-soft: rgba(232, 147, 95, .18); --glow: rgba(135, 182, 193, .10);
+  --success: #87B6C1; --success-soft: rgba(135, 182, 193, .16);
+  --draft: #E3B032; --draft-soft: rgba(227, 176, 50, .14);
+  --focus: 0 0 0 3px rgba(232, 147, 95, .35);
+  --shadow-card: 0 1px 0 rgba(255, 255, 255, .03) inset, 0 8px 24px -12px rgba(0, 0, 0, .6);
+  --shadow-btn: inset 0 1px 0 rgba(255, 255, 255, .4), 0 1px 2px rgba(0, 0, 0, .4);
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  min-height: 100vh;
+  background:
+    radial-gradient(900px 360px at 50% -120px, var(--glow), transparent 70%),
+    var(--bg);
+  color: var(--text);
+  font: 400 var(--fs-md)/1.5 var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+.num { font-variant-numeric: tabular-nums; }
+a { color: inherit; }
+svg { display: block; flex: none; }
+button { font-family: inherit; }
+
+/* ===================== Components ===================== */
+.btn {
+  display: inline-flex; align-items: center; gap: var(--s2);
+  height: 36px; padding: 0 var(--s4); border-radius: var(--r-md);
+  border: 1px solid transparent; font: 500 var(--fs-md)/1 var(--font); cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 120ms var(--ease-out);
+}
+.btn:active { transform: scale(.97); }
+.btn:focus-visible, .icon-btn:focus-visible, .seg a:focus-visible, .tab:focus-visible { outline: none; box-shadow: var(--focus); }
+.btn-primary { background: var(--primary); color: var(--on-primary); box-shadow: var(--shadow-btn); }
+.btn-secondary { background: var(--surface); color: var(--text); border-color: var(--border-strong); box-shadow: var(--shadow-xs); }
+.btn-ghost { background: transparent; color: var(--text-2); }
+.btn-sm { height: 30px; padding: 0 var(--s3); font-size: var(--fs-sm); border-radius: var(--r-sm); }
+
+.kbd {
+  font: 500 11px/1 var(--mono); padding: 3px 5px; border-radius: var(--r-xs);
+  border: 1px solid var(--border); color: var(--text-3); background: var(--surface-2);
+}
+.btn-primary .kbd { background: transparent; border-color: color-mix(in srgb, var(--on-primary) 30%, transparent); color: color-mix(in srgb, var(--on-primary) 75%, transparent); }
+
+.badge {
+  display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 var(--s2);
+  border-radius: var(--r-pill); font: 500 var(--fs-xs)/1 var(--font);
+}
+.badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.badge-draft { background: var(--draft-soft); color: var(--draft); }
+.badge-ok { background: var(--success-soft); color: var(--success); }
+
+.icon-btn {
+  width: 30px; height: 30px; display: grid; place-items: center;
+  border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-3); cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, transform 120ms var(--ease-out);
+}
+.icon-btn:active { transform: scale(.94); }
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-primary:hover { background: var(--primary-hover); }
+  .btn-secondary:hover { background: var(--surface-hover); }
+  .btn-ghost:hover { background: var(--surface-hover); color: var(--text); }
+  .icon-btn:hover { background: var(--surface-hover); color: var(--text); }
+  .icon-btn.approve:hover { background: var(--success-soft); color: var(--success); }
+  .seg a:hover { color: var(--text); }
+  .tab:hover { color: var(--text); }
+  tbody tr:hover td { background: var(--surface-2); }
+  .link:hover { text-decoration: underline; text-underline-offset: 3px; }
+}
+
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r-lg); box-shadow: var(--shadow-card); overflow: hidden;
+}
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); padding: var(--s5) var(--s6); }
+.card-title { margin: 0; font-size: var(--fs-lg); font-weight: 600; letter-spacing: -.015em; }
+.card-sub { margin: 2px 0 0; font-size: var(--fs-sm); color: var(--text-2); }
+.label { font: 500 var(--fs-xs)/1 var(--font); letter-spacing: .02em; color: var(--text-3); }
+.link { font-size: var(--fs-sm); font-weight: 500; color: var(--accent-text); text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
+
+/* ===================== Layout ===================== */
+.wrap { max-width: 1160px; margin: 0 auto; padding: 0 var(--s6); }
+
+.topbar {
+  position: sticky; top: 0; z-index: 10;
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  backdrop-filter: saturate(180%) blur(12px); -webkit-backdrop-filter: saturate(180%) blur(12px);
+  border-bottom: 1px solid var(--border);
+}
+.topbar .wrap { height: 60px; display: flex; align-items: center; gap: var(--s6); }
+.brand { display: flex; align-items: center; gap: var(--s2); text-decoration: none; }
+.logo {
+  width: 26px; height: 26px; border-radius: var(--r-sm); display: grid; place-items: center;
+  background: linear-gradient(135deg, var(--logo-a), var(--logo-b)); color: #fff; font: 700 14px/1 var(--font);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.25);
+}
+.brand b { font-size: 16px; font-weight: 600; letter-spacing: -.02em; }
+.brand .fa { font: 500 13px/1 "Vazirmatn", sans-serif; color: var(--text-3); }
+
+.seg { display: flex; gap: 2px; padding: 4px; border-radius: 12px; background: var(--segment); }
+.seg a {
+  text-decoration: none; color: var(--text-2); font-weight: 500; font-size: var(--fs-sm);
+  padding: 6px var(--s3); border-radius: var(--r-sm); transition: color 150ms ease;
+}
+.seg a[aria-current="page"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow-xs); }
+.top-right { margin-left: auto; display: flex; align-items: center; gap: var(--s2); }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); box-shadow: 0 0 0 3px var(--success-soft); }
+
+main.wrap { padding-top: var(--s10); padding-bottom: var(--s10); display: grid; gap: var(--s6); }
+.page-head { display: flex; align-items: end; justify-content: space-between; gap: var(--s4); }
+.page-head h1 { margin: 0; font-size: var(--fs-xl); font-weight: 600; letter-spacing: -.035em; line-height: 1.15; }
+.page-head p { margin: var(--s1) 0 0; color: var(--text-2); }
+
+/* Review card */
+.ring { display: flex; align-items: center; gap: var(--s3); font-size: var(--fs-sm); color: var(--text-2); }
+.ring svg circle { fill: none; stroke-width: 4; }
+.ring .track { stroke: var(--surface-hover); }
+.ring .fill {
+  stroke: var(--accent); stroke-linecap: round;
+  stroke-dasharray: 100.53; stroke-dashoffset: 95.24; /* 1 of 19 */
+  transform: rotate(-90deg); transform-origin: center;
+  transition: stroke-dashoffset 400ms var(--ease-out);
+}
+.ring b { color: var(--text); font-weight: 600; }
+
+.tabs { display: flex; gap: var(--s6); padding: 0 var(--s6); border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+.tab {
+  position: relative; flex: none; padding: var(--s2) 0 var(--s3); background: none; border: 0; cursor: pointer;
+  font: 500 var(--fs-sm)/1 var(--font); color: var(--text-2); transition: color 150ms ease;
+}
+.tab .num { color: var(--text-3); margin-left: 6px; font: 400 12px/1 var(--mono); }
+.tab[aria-selected="true"] { color: var(--text); }
+.tab[aria-selected="true"]::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
+  background: var(--accent); border-radius: 2px;
+}
+
+.review { display: grid; grid-template-columns: 1fr 1fr; }
+.review > div { padding: var(--s6); }
+.review > div + div { border-left: 1px solid var(--border); background: var(--surface-2); }
+.fields { margin: var(--s4) 0 0; display: grid; grid-template-columns: 112px 1fr; row-gap: var(--s3); }
+.fields dt { color: var(--text-3); font-size: var(--fs-sm); }
+.fields dd { margin: 0; font-weight: 500; }
+.quote {
+  margin: var(--s4) 0; padding: var(--s4); border-radius: var(--r-md);
+  background: var(--surface); border: 1px solid var(--border); color: var(--text-2); line-height: 1.7;
+}
+.quote p { margin: 0; }
+mark { background: var(--accent-soft); color: var(--text); border-radius: var(--r-xs); padding: 1px 4px; }
+
+.card-foot { display: flex; align-items: center; gap: var(--s2); padding: var(--s4) var(--s6); border-top: 1px solid var(--border); }
+.spacer { flex: 1; }
+
+/* Lower grid */
+.grid { display: grid; grid-template-columns: 2fr 1fr; gap: var(--s6); align-items: start; }
+table { width: 100%; border-collapse: collapse; }
+td { padding: 0 var(--s6); height: 52px; border-top: 1px solid var(--border); font-size: var(--fs-sm); transition: background-color 150ms ease; }
+td.name { font-size: var(--fs-md); font-weight: 500; color: var(--text); white-space: nowrap; }
+td.de { color: var(--text-2); }
+td.status, td.act { width: 1%; white-space: nowrap; }
+td.act { padding-left: 0; padding-right: var(--s4); }
+.note {
+  display: flex; justify-content: space-between; align-items: center; gap: var(--s4);
+  padding: var(--s3) var(--s6); border-top: 1px solid var(--border); background: var(--surface-2);
+  font-size: var(--fs-sm); color: var(--text-2);
+}
+
+.timeline { list-style: none; margin: 0; padding: 0 var(--s6) var(--s5); }
+.timeline li { display: flex; align-items: center; gap: var(--s3); padding: var(--s2) 0; }
+.tl-icon {
+  width: 28px; height: 28px; border-radius: var(--r-sm); display: grid; place-items: center;
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--text-2);
+}
+.timeline time { margin-left: auto; font: 400 12px/1 var(--mono); color: var(--text-3); }
+
+@media (max-width: 900px) {
+  .wrap { padding: 0 var(--s4); }
+  main.wrap > *, .grid > * { min-width: 0; }
+  .seg { display: none; }
+  .page-head h1 { font-size: 24px; }
+  .card-head { flex-wrap: wrap; padding: var(--s4); }
+  .tabs, .review > div, .card-foot, .note, .timeline { padding-left: var(--s4); padding-right: var(--s4); }
+  td { padding: 0 var(--s4); }
+  td.de { display: none; }
+  .grid, .review { grid-template-columns: 1fr; }
+  .review > div + div { border-left: 0; border-top: 1px solid var(--border); }
+  .card-foot { flex-wrap: wrap; }
+  .card-foot .kbd { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn, .icon-btn, .ring .fill, td { transition: none; }
+  .btn:active, .icon-btn:active { transform: none; }
+}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="wrap">
+    <a class="brand" href="#"><span class="logo">K</span><b>Karva</b><span class="fa">کاروا</span></a>
+    <nav class="seg" aria-label="Main">
+      <a href="#" aria-current="page">Home</a>
+      <a href="#">Profile</a>
+      <a href="#">Search tracks</a>
+      <a href="#">Opportunities</a>
+      <a href="#">Settings</a>
+    </nav>
+    <div class="top-right">
+      <button class="icon-btn" id="theme" aria-label="Toggle dark mode">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+      </button>
+      <button class="btn btn-ghost btn-sm" title="Connected to ChatGPT Plus">
+        <span class="status-dot"></span>ChatGPT
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <div class="page-head">
+    <div>
+      <h1>Good evening</h1>
+      <p>Review your profile, then Karva starts searching.</p>
+    </div>
+  </div>
+
+  <section class="card" aria-labelledby="review-title">
+    <div class="card-head">
+      <div>
+        <h2 class="card-title" id="review-title">Finish your profile</h2>
+        <p class="card-sub">Confirm what Karva extracted from your CV.</p>
+      </div>
+      <div class="ring">
+        <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true"><circle class="track" cx="20" cy="20" r="16"/><circle class="fill" cx="20" cy="20" r="16"/></svg>
+        <span class="num"><b>1</b> of 19</span>
+      </div>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <button class="tab" role="tab">Basics<span class="num">0/2</span></button>
+      <button class="tab" role="tab">Experience<span class="num">0/7</span></button>
+      <button class="tab" role="tab" aria-selected="true">Education<span class="num">1/3</span></button>
+      <button class="tab" role="tab">Skills<span class="num">0/4</span></button>
+      <button class="tab" role="tab">Languages<span class="num">0/3</span></button>
+    </div>
+
+    <div class="review">
+      <div>
+        <div class="label">Extracted</div>
+        <dl class="fields">
+          <dt>Degree</dt><dd>M.Sc. Medical Engineering</dd>
+          <dt>Focus</dt><dd>Medical Image and Data Processing</dd>
+          <dt>Institution</dt><dd>FAU Erlangen-Nuremberg</dd>
+          <dt>Period</dt><dd class="num">Oct 2023 – present</dd>
+        </dl>
+      </div>
+      <div>
+        <div class="label">From your CV · page 2</div>
+        <div class="quote">
+          <p><mark>M.Sc. Medical Engineering</mark> — <mark>Medical Image and Data Processing</mark></p>
+          <p><mark>FAU Erlangen-Nuremberg</mark>, Germany · <mark class="num">Oct 2023 – Present</mark></p>
+        </div>
+        <a class="link" href="#">Open CV
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+        </a>
+      </div>
+    </div>
+
+    <div class="card-foot">
+      <button class="btn btn-primary">Confirm <span class="kbd">↵</span></button>
+      <button class="btn btn-secondary">Edit <span class="kbd">E</span></button>
+      <button class="btn btn-ghost">Skip <span class="kbd">→</span></button>
+      <span class="spacer"></span>
+      <button class="btn btn-ghost">Review all
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+      </button>
+    </div>
+  </section>
+
+  <div class="grid">
+    <section class="card" aria-labelledby="tracks-title">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title" id="tracks-title">Search tracks</h2>
+          <p class="card-sub">Working student · Germany</p>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-ghost btn-sm">Edit</button>
+          <button class="btn btn-secondary btn-sm">Approve all</button>
+        </div>
+      </div>
+      <table>
+        <tbody>
+          <tr><td class="name">Data engineering</td><td class="de">Werkstudent Data Engineering</td><td class="status"><span class="badge badge-draft">Draft</span></td>
+            <td class="act"><button class="icon-btn approve" aria-label="Approve Data engineering"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></button></td></tr>
+          <tr><td class="name">Clinical data</td><td class="de">Werkstudent klinisches Datenmanagement</td><td class="status"><span class="badge badge-draft">Draft</span></td>
+            <td class="act"><button class="icon-btn approve" aria-label="Approve Clinical data"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></button></td></tr>
+          <tr><td class="name">Data analytics</td><td class="de">Werkstudent Datenanalyse</td><td class="status"><span class="badge badge-ok">Approved</span></td>
+            <td class="act"><button class="icon-btn" aria-label="More for Data analytics"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button></td></tr>
+          <tr><td class="name">Applied AI</td><td class="de">Werkstudent KI-Anwendungen</td><td class="status"><span class="badge badge-draft">Draft</span></td>
+            <td class="act"><button class="icon-btn approve" aria-label="Approve Applied AI"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></button></td></tr>
+        </tbody>
+      </table>
+      <div class="note">
+        <span>Search unlocks after essentials are reviewed.</span>
+        <a class="link" href="#">Search anyway</a>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="activity-title">
+      <div class="card-head">
+        <h2 class="card-title" id="activity-title">Activity</h2>
+        <span class="label">1 Nov</span>
+      </div>
+      <ul class="timeline">
+        <li><span class="tl-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg></span>CV imported<time>21:50</time></li>
+        <li><span class="tl-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg></span>Profile and tracks drafted<time>21:51</time></li>
+      </ul>
+    </section>
+  </div>
+
+</main>
+
+<script>
+  const root = document.documentElement;
+  try { const t = localStorage.getItem("karva-theme"); if (t) root.dataset.theme = t; } catch (e) {}
+  document.getElementById("theme").addEventListener("click", () => {
+    const dark = root.dataset.theme
+      ? root.dataset.theme === "dark"
+      : matchMedia("(prefers-color-scheme: dark)").matches;
+    root.dataset.theme = dark ? "light" : "dark";
+    try { localStorage.setItem("karva-theme", root.dataset.theme); } catch (e) {}
+  });
+</script>
+</body>
+</html>

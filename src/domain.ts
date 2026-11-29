@@ -1,13 +1,15 @@
 import { z } from 'zod';
 
 export const factCategory = z.enum(['identity', 'education', 'experience', 'skill', 'language']);
+export const factFieldSchema = z.object({ label: z.string().min(1).max(40), value: z.string().min(1).max(300) });
 export const extractionSchema = z.object({
   facts: z.array(z.object({
     label: z.string().min(1).max(100), category: factCategory,
     value: z.string().min(1).max(600), evidence: z.string().min(1).max(1200),
+    fields: z.array(factFieldSchema).max(6),
   })).min(1).max(32),
   tracks: z.array(z.object({
-    title: z.string().min(1).max(100), keywords: z.array(z.string().min(1).max(100)).min(1).max(8),
+    title: z.string().min(1).max(100), titleDe: z.string().min(1).max(100), keywords: z.array(z.string().min(1).max(100)).min(1).max(8),
     reason: z.string().min(1).max(600), evidenceLabels: z.array(z.string().min(1).max(100)).min(1).max(6),
   })).min(1).max(5),
   questions: z.array(z.string().min(1).max(400)).max(5),
@@ -18,9 +20,11 @@ export const factSchema = z.object({
   value: z.string().min(1).max(600), originalValue: z.string().min(1).max(600),
   evidence: z.string().min(1).max(1200), evidenceValid: z.boolean(),
   origin: z.enum(['cv', 'confirmation', 'user']), status: z.enum(['pending', 'accepted', 'excluded']),
+  // Structured parts of the value for display; absent on drafts made before fields existed or after a user edit.
+  fields: z.array(factFieldSchema).max(6).optional(),
 });
 export const trackSchema = z.object({
-  id: z.string().uuid(), title: z.string().min(1).max(100), keywords: z.array(z.string().min(1).max(100)).min(1).max(8),
+  id: z.string().uuid(), title: z.string().min(1).max(100), titleDe: z.string().max(100).optional(), keywords: z.array(z.string().min(1).max(100)).min(1).max(8),
   reason: z.string().min(1).max(600), evidenceFactIds: z.array(z.string().uuid()).max(6),
   enabled: z.boolean(), approved: z.boolean().optional(), locations: z.array(z.string().min(1).max(100)).min(1).max(8),
   languages: z.array(z.enum(['English', 'German'])).min(1).max(2),

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { readCv } from '../src/documents.ts';
 import { buildProfile } from '../src/profile.ts';
+import { cleanValue, factFields, quoteSegments, sharedTrackFilters, trackNames } from '../src/facts.ts';
 import { WorkspaceDatabase } from '../src/database.ts';
 import { WorkspaceService } from '../src/workspace.ts';
 import { writeJson } from '../src/storage.ts';
@@ -15,12 +16,12 @@ import type { Extraction } from '../src/domain.ts';
 export const fixturePath = new URL('./fixtures/sample-cv.docx', import.meta.url);
 export const extracted: Extraction = {
   facts: [
-    { label: 'Name', category: 'identity', value: 'Lena Winter', evidence: 'Lena Winter' },
-    { label: 'Education', category: 'education', value: 'M.Sc. Computer Science completed', evidence: 'M.Sc. Computer Science 2024–Present' },
-    { label: 'Skills', category: 'skill', value: 'Python, SQL, data analysis', evidence: 'Python, SQL, data analysis' },
-    { label: 'Unsubstantiated claim', category: 'experience', value: 'Team lead', evidence: 'Managed a team of fifty people' },
+    { label: 'Name', category: 'identity', value: 'Lena Winter', evidence: 'Lena Winter', fields: [] },
+    { label: 'Education', category: 'education', value: 'M.Sc. Computer Science completed', evidence: 'M.Sc. Computer Science 2024–Present', fields: [{ label: 'Degree', value: 'M.Sc. Computer Science' }, { label: 'Period', value: '2024–Present' }] },
+    { label: 'Skills', category: 'skill', value: 'Python, SQL, data analysis', evidence: 'Python, SQL, data analysis', fields: [] },
+    { label: 'Unsubstantiated claim', category: 'experience', value: 'Team lead', evidence: 'Managed a team of fifty people', fields: [] },
   ],
-  tracks: [{ title: 'Data analyst', keywords: ['data analyst', 'Datenanalyse'], reason: 'Builds on Python and SQL.', evidenceLabels: ['Skills'] }],
+  tracks: [{ title: 'Data analyst', titleDe: 'Datenanalyst', keywords: ['data analyst', 'Datenanalyse'], reason: 'Builds on Python and SQL.', evidenceLabels: ['Skills'] }],
   questions: [],
 };
 export async function fakeConnection(dir: string) {
@@ -49,6 +50,49 @@ test('facts need review, nonmatching evidence is flagged and explicit student co
   assert.equal(profile.facts.at(-1)?.origin, 'confirmation');
   assert.equal(profile.facts.at(-1)?.status, 'accepted');
   assert.deepEqual(profile.tracks[0].evidenceFactIds, [profile.facts[2].id]);
+  assert.equal(profile.facts[0].fields, undefined);
+  assert.deepEqual(profile.facts[1].fields?.map(field => field.label), ['Degree', 'Period']);
+  assert.equal(profile.tracks[0].titleDe, 'Datenanalyst');
+  const display = factFields(profile.facts[1], profile.facts);
+  assert.deepEqual(display.at(-1), { label: 'Status', value: 'In progress', confirmed: true });
+  assert.equal(display.filter(field => field.label === 'Status').length, 1);
+});
+test('older facts display clean, structured fields grounded in their CV quote', () => {
+  const base = { id: randomUUID(), originalValue: '', evidenceValid: true, origin: 'cv' as const, status: 'pending' as const };
+  const confirmation = { ...base, id: randomUUID(), label: 'M.Sc. status', category: 'education' as const, value: 'In progress — still studying', evidence: 'still studying', origin: 'confirmation' as const, status: 'accepted' as const };
+  const education = { ...base, label: "Master's studies", category: 'education' as const,
+    value: 'M.Sc. Data Science — Machine Learning, TU Example; October 2023–present, in progress as explicitly confirmed.',
+    evidence: 'M.Sc. Data Science — Machine Learning\tOct 2023 – Present\n\nTU Example, Germany' };
+  assert.deepEqual(factFields(education, [education, confirmation]), [
+    { label: 'Degree', value: 'M.Sc. Data Science' }, { label: 'Focus', value: 'Machine Learning' },
+    { label: 'Institution', value: 'TU Example, Germany' }, { label: 'Period', value: 'Oct 2023 – Present' },
+    { label: 'Status', value: 'In progress', confirmed: true },
+  ]);
+  const role = { ...base, label: 'Analyst role', category: 'experience' as const,
+    value: 'Data Analyst, Example GmbH; July 2026–present as listed. Work includes reporting and dashboards.',
+    evidence: 'Data Analyst\tJul 2026 – Present\n\nExample GmbH' };
+  assert.deepEqual(factFields(role, [role]).map(field => field.value), ['Data Analyst', 'Example GmbH', 'Jul 2026 – Present', 'Work includes reporting and dashboards.']);
+  assert.equal(cleanValue('C2, as stated in the CV.'), 'C2');
+  assert.equal(cleanValue('Native.'), 'Native');
+  assert.equal(cleanValue('PhD Biology, in progress as listed.'), 'PhD Biology, in progress');
+  assert.equal(cleanValue('Enrollment was confirmed for 2025'), 'Enrollment was confirmed for 2025');
+  assert.equal(cleanValue('Company has listed products'), 'Company has listed products');
+  assert.equal(cleanValue('M.Sc.'), 'M.Sc.');
+  assert.equal(cleanValue('Example Inc.'), 'Example Inc.');
+  const otherDegree = { ...base, label: 'Earlier master', category: 'education' as const, value: 'Master of Arts History, completed 2019', evidence: 'Master of Arts History 2019' };
+  assert.equal(factFields(otherDegree, [otherDegree, confirmation]).some(field => field.confirmed), false);
+  assert.deepEqual(factFields({ ...role, origin: 'user', value: 'My own words.' }, [role]), [{ label: 'Analyst role', value: 'My own words.' }]);
+  assert.deepEqual(quoteSegments('Title\tOct 2023 – Present\n\n  Org,   Germany '), [['Title', 'Oct 2023 – Present'], ['Org, Germany']]);
+});
+test('track names drop repeated employment prefixes and shared filters are shown once', () => {
+  assert.deepEqual(trackNames({ title: 'Working Student — Data Engineering / Werkstudent Data Engineering' }), { name: 'Data Engineering', german: 'Werkstudent Data Engineering' });
+  assert.deepEqual(trackNames({ title: 'Data engineering', titleDe: 'Werkstudent Data Engineering' }), { name: 'Data engineering', german: 'Werkstudent Data Engineering' });
+  assert.deepEqual(trackNames({ title: 'Research', titleDe: ' ' }), { name: 'Research', german: undefined });
+  assert.deepEqual(trackNames({ title: 'UI / UX design' }), { name: 'UI / UX design', german: undefined });
+  assert.deepEqual(trackNames({ title: 'UI / UX design', titleDe: '' }), { name: 'UI / UX design', german: undefined });
+  const track = { id: randomUUID(), title: 'A', keywords: ['a'], reason: 'r', evidenceFactIds: [], enabled: true, locations: ['Germany'], languages: ['English' as const], employmentTypes: ['Job' as const, 'Working student' as const] };
+  assert.equal(sharedTrackFilters([track, { ...track, id: randomUUID() }]), 'Job · Working student · Germany');
+  assert.equal(sharedTrackFilters([track, { ...track, id: randomUUID(), locations: ['Berlin'] }]), undefined);
 });
 test('accepted versions remain immutable and stale or incomplete reviews cannot overwrite them', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'job-db-test-'));

@@ -113,7 +113,8 @@ export class WorkspaceService {
     const facts = current.facts.map(fact => {
       const change = changes.facts.find(item => item.id === fact.id);
       if (!change) throw new AppError(400, 'A fact is missing from this review.');
-      return { ...fact, value: change.value, status: change.status, ...(fact.value !== change.value ? { origin: 'user' as const } : {}) };
+      // An edited value replaces the model's structured fields, which would otherwise describe the old value.
+      return { ...fact, value: change.value, status: change.status, ...(fact.value !== change.value ? { origin: 'user' as const, fields: undefined } : {}) };
     });
     if (new Set(changes.tracks.map(track => track.id)).size !== changes.tracks.length || changes.tracks.some(track => track.evidenceFactIds.some(id => !facts.some(fact => fact.id === id)))) throw new AppError(400, 'Search directions contain duplicate or unknown evidence references.');
     const updated = { ...current, facts, tracks: changes.tracks, revision: current.revision + 1 };

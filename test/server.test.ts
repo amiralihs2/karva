@@ -10,7 +10,7 @@ import type { Profile, Workspace } from '../src/domain.ts';
 import { issuer } from '../src/siwc.ts';
 import { writeJson } from '../src/storage.ts';
 
-const extraction = { facts: [{ label: 'Name', category: 'identity' as const, value: 'Lena Winter', evidence: 'Lena Winter' }], tracks: [{ title: 'Research internship', keywords: ['research internship'], reason: 'Based on the research role.', evidenceLabels: ['Name'] }], questions: [] };
+const extraction = { facts: [{ label: 'Name', category: 'identity' as const, value: 'Lena Winter', evidence: 'Lena Winter', fields: [] }], tracks: [{ title: 'Research internship', titleDe: 'Praktikum Forschung', keywords: ['research internship'], reason: 'Based on the research role.', evidenceLabels: ['Name'] }], questions: [] };
 test('private API enforces session, exact local host and mutation origin; review survives refresh', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'job-api-test-'));
   await writeJson('credentials.json', { issuer, subject: 'api-test', client_id: 'test-client', ext_agent_host_id: 'urn:uuid:test', id_token: 'test-only', access_token: 'test-only', refresh_token: 'test-only', token_type: 'Bearer', scopes: ['chatgpt.tokens.use.direct'], expires_at: Date.now() + 3_600_000, model: 'test-model' }, dir);

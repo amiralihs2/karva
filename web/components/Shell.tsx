@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowUpRight, ChevronDown, Moon, Sun } from 'lucide-react';
+import { ArrowUpRight, ChevronDown, Menu, Moon, Sun } from 'lucide-react';
 import { Dialog } from './Primitives.tsx';
 import type { Connection } from '../../src/domain.ts';
 
@@ -18,6 +18,7 @@ export function Shell({ page, connection, busy, onDisconnect, children }: { page
   const [systemDark, setSystemDark] = useState(darkPreference.matches);
   const [disconnecting, setDisconnecting] = useState(false);
   const account = useRef<HTMLDetailsElement>(null);
+  const navigation = useRef<HTMLDetailsElement>(null);
   const dark = theme ? theme === 'dark' : systemDark;
   useEffect(() => {
     const sync = () => setSystemDark(darkPreference.matches);
@@ -35,7 +36,13 @@ export function Shell({ page, connection, busy, onDisconnect, children }: { page
     try { localStorage.setItem('karva-theme', next); } catch { /* Theme remains active for this session. */ }
   };
 
-  return <div className="app-shell">
+  const themeLabel = dark ? 'Switch to light mode' : 'Switch to dark mode';
+  const themeButton = <button className="icon-button theme-button" onClick={toggleTheme} title={themeLabel} aria-label={themeLabel}>{dark ? <Sun /> : <Moon />}</button>;
+  const isHome = page === 'home';
+  const navigationLinks = (onClick?: () => void) => (Object.entries(pageLabels) as [Page, string][]).map(([id, label]) =>
+    <a key={id} href={`#/${id}`} aria-current={page === id ? 'page' : undefined} onClick={onClick}>{label}</a>);
+
+  return <div className={`app-shell${isHome ? ' home-themed' : ''}`}>
     <a href="#main" className="skip-link" onClick={event => {
       event.preventDefault();
       document.getElementById('main')?.focus();
@@ -44,10 +51,10 @@ export function Shell({ page, connection, busy, onDisconnect, children }: { page
       <div className="topbar-inner">
         <a href="#/home" className="karva-brand"><span className="karva-mark" aria-hidden="true">K</span><strong>Karva</strong><span lang="fa">کاروا</span></a>
         <nav className="top-nav" aria-label="Workspace navigation">
-          {(Object.entries(pageLabels) as [Page, string][]).map(([id, label]) =>
-            <a key={id} href={`#/${id}`} aria-current={page === id ? 'page' : undefined}>{label}</a>)}
+          {navigationLinks()}
         </nav>
         <div className="topbar-tools">
+          {isHome ? themeButton : null}
           <details ref={account} className="account-menu" onBlur={event => {
             if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
           }} onKeyDown={event => {
@@ -57,7 +64,7 @@ export function Shell({ page, connection, busy, onDisconnect, children }: { page
           }}>
             <summary aria-label={connection?.connected ? 'ChatGPT connected' : 'ChatGPT connection'}>
               <span className={`status-dot ${connection?.connected ? 'connected' : ''}`} />
-              <span className="connection-status">{connection?.connected ? 'ChatGPT connected' : 'ChatGPT'}</span><ChevronDown />
+              <span className="connection-status">{!isHome && connection?.connected ? 'ChatGPT connected' : 'ChatGPT'}</span><ChevronDown />
             </summary>
             <div className="account-content">
               <strong>{connection?.connected ? 'ChatGPT connected' : 'Connect ChatGPT'}</strong>
@@ -71,7 +78,17 @@ export function Shell({ page, connection, busy, onDisconnect, children }: { page
               </> : null}
             </div>
           </details>
-          <button className="icon-button theme-button" onClick={toggleTheme} title={dark ? 'Switch to light mode' : 'Switch to dark mode'} aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}>{dark ? <Sun /> : <Moon />}</button>
+          {isHome ? null : themeButton}
+          {isHome ? <details className="home-navigation" ref={navigation} onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+          }} onKeyDown={event => {
+            if (event.key !== 'Escape' || !event.currentTarget.open) return;
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector('summary')?.focus();
+          }}>
+            <summary className="icon-button" aria-label="Workspace menu"><Menu /></summary>
+            <nav aria-label="Workspace navigation">{navigationLinks(() => { if (navigation.current) navigation.current.open = false; })}</nav>
+          </details> : null}
         </div>
       </div>
     </header>
