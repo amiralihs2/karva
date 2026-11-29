@@ -1,0 +1,7 @@
+Use case: ui-mockup. Edit this exact Dashboard concept with ONLY a typography and color refinement; preserve all content, counts, layout, table rows, chart values and panel positions. The selected visual direction is Taste Skill achromatic-ledger: color is spent on data, chrome is neutral.
+1. Change the Dashboard selected sidebar background from blue tint to neutral light gray #EEEEEE. Selected nav icon and text charcoal, not blue.
+2. Change ALL text links and row actions, including Review letter, Review CV, Open application, Manage schedule and View all 10, from bright blue to charcoal #26313A. Preserve their arrows and clear clickable styling.
+3. Reduce the Dashboard page title from its current oversized heading to a compact 26px visual size on this 1536px-wide image. Set subtitle Thursday, 29 October to 14px, section headings to 17px medium weight, body to 14px, secondary metadata to 12px. Metrics should be 30px regular weight. Make the screen's typography feel like a finished professional productivity tool, not a landing-page hero. Do not shrink the entire screenshot; resize type intentionally and keep text legible.
+4. Keep the Search now primary button near-black, chart latest-week bar #456C8A, all other chart bars light gray. Keep the single pale green Interview status.
+5. Preserve the white canvas, gray sidebar, spacing, full readable first screen, all 10-application references, 6 sent, 2 interviews, 2 saved, 3 tasks needing attention and chart values 1,2,2,1.
+No new elements, no shadows, no gradients, no illustrations, no new content.

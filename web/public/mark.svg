@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <defs><linearGradient id="karva" x2="1" y2="1"><stop stop-color="#e3b032"/><stop offset="1" stop-color="#d57a45"/></linearGradient></defs>
+  <rect width="32" height="32" rx="9" fill="url(#karva)"/>
+  <path d="M11 9v14m9-14-7 7 7 7" fill="none" stroke="#243d4a" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

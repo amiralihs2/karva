@@ -1,0 +1,67 @@
+# Karva
+
+Karva is a local, agentic job-search workspace for Germany. It includes a Home dashboard, ChatGPT connection, DOCX CV import, AI profile analysis with source evidence, and editable search tracks. Job discovery, tailored document generation and application tracking are still upcoming. See [PLAN.md](PLAN.md) for agreed scope.
+
+Requires Node.js 24+. Local job-source probes do not require ChatGPT credentials. The AI probe requires signing in through this application's own flow; it never imports another application's credentials.
+
+## Open the app
+
+From this directory:
+
+```sh
+npm install
+npm run dev
+```
+
+The launcher opens a private link on `http://127.0.0.1:4173`. `npm run dev -- --no-open` prints the link without opening a browser. For the production build, run `npm run build`, then `npm start`. Each launch changes the workspace access link; use the new launcher link after a restart. `JOB_AGENT_PORT` selects another port.
+
+In Settings, connect ChatGPT and choose an available model. Import a DOCX CV (up to 5 MB), then choose Analyze with AI. Import itself reads the document locally; analysis sends its extracted text to the connected ChatGPT account. Each run has a two-minute timeout, supports cancellation and rejects incomplete output. There is no automatic retry or paid-key fallback.
+
+The resulting profile is a draft. Each fact shows its CV quote; unmatched quotes are flagged. Edit, confirm or exclude facts before accepting the profile. Accepted versions are saved separately and are never overwritten by draft edits. Search directions can be edited, enabled/disabled or removed; these are plans, not a running job search. Another person's installation starts empty and uses their own files and account.
+
+Profile analysis is a bounded AI SDK structured-output step using the proven SIWC transport. The existing eve runtime remains the foundation for later durable agent/discovery workflows; this milestone does not claim those workflows are implemented.
+
+## Phase 0 commands
+
+Run from this directory after `npm install`:
+
+```sh
+npm run doctor
+npm test
+npm run typecheck
+npm run connect
+npm run probe:ai
+npm run probe:refresh
+npm run probe:capabilities
+npm run build:agent
+npm run probe:runtime
+npm run probe:agent
+npm run probe:sources
+```
+
+`connect` opens the system browser and uses an available `127.0.0.1` callback port. Complete consent there; do not paste credentials anywhere. `probe:ai` makes one small real AI request using the connected account, and persists its available model selection. Set `JOB_AGENT_MODEL` to select another model from that account's catalog.
+
+`probe:runtime` starts the built eve server briefly on port 2030, verifies protected routes, waits for a real scheduler tick, and stops the server. It calls no model. A successful runtime infrastructure probe does **not** prove live SIWC tool execution inside eve, restart recovery, or scheduled AI use.
+
+`probe:agent` makes a small real agent turn, requires an observed successful tool call, restarts the built server, checks retained context, and closes the test session. `probe:agent -- --close-only` tests idle-session closure without calling a model. `probe:refresh` performs one actual token rotation. `probe:capabilities` makes small structured-output and native web-search requests; these consume the connected user's allowance.
+
+`probe:sources` reads one API page from Arbeitnow and Himalayas. Optional `JOB_AGENT_ADZUNA_APP_ID` and `JOB_AGENT_ADZUNA_APP_KEY` enable the German Adzuna API check. It does not call unofficial BA or LinkedIn scraping endpoints.
+
+## Private local data
+
+Phase 0 stores this app's own credentials under ignored `.data/` with owner-only directory/file permissions on macOS. These files are not encrypted; OS keychain storage and Windows ACL verification remain implementation work. Local eve session history and diagnostics also live under ignored `.eve/`; keep both folders private. Never copy an installation's host identity or credentials to another user's machine. Each person signs in separately.
+
+`workspace.sqlite` stores imported originals, extracted CV text, drafts, immutable accepted versions and analysis activity. The server binds only to `127.0.0.1`, checks its exact host, requires a per-launch HttpOnly/SameSite session cookie, and checks the origin of writes. OAuth credentials are never returned to the browser. Keep `.data/` private, and stop the app before making a simple file-copy backup of the database and its SQLite companion files. Backup/restore tooling is not implemented yet.
+
+Concurrent token refresh is serialized. A leftover `credentials.lock` after a crash requires verifying that the owning process has stopped before removing it. No refresh is retried blindly after an ambiguous network result.
+
+## Remaining gates
+
+- Verify setup on a second independent installation.
+- Verify unattended AI discovery as one combined scheduled workflow; the current schedule probe calls no AI.
+- Resolve BA and LinkedIn automatic discovery; Adzuna needs user credentials.
+- Implement variable-length document tailoring and overflow handling. The supplied templates passed the initial edit/render check with actual fonts; private outputs and verification reports are under `.data/documents/`. See [DOCUMENTS.md](DOCUMENTS.md) for generation requirements.
+
+The interface uses native React controls and locally bundled Geist and Oswald fonts. Home supports light and dark modes and displays activity from the local workspace. See [design notes](design/DESIGN.md) for earlier concepts and the current Home design.
+
+Current observations and outstanding gates: [PHASE-0.md](PHASE-0.md).

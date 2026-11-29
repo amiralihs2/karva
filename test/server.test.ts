@@ -1,0 +1,61 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { request as httpRequest } from 'node:http';
+import { createWorkspaceApp } from '../src/server.ts';
+import { WorkspaceService } from '../src/workspace.ts';
+import type { Profile, Workspace } from '../src/domain.ts';
+import { issuer } from '../src/siwc.ts';
+import { writeJson } from '../src/storage.ts';
+
+const extraction = { facts: [{ label: 'Name', category: 'identity' as const, value: 'Lena Winter', evidence: 'Lena Winter' }], tracks: [{ title: 'Research internship', keywords: ['research internship'], reason: 'Based on the research role.', evidenceLabels: ['Name'] }], questions: [] };
+test('private API enforces session, exact local host and mutation origin; review survives refresh', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'job-api-test-'));
+  await writeJson('credentials.json', { issuer, subject: 'api-test', client_id: 'test-client', ext_agent_host_id: 'urn:uuid:test', id_token: 'test-only', access_token: 'test-only', refresh_token: 'test-only', token_type: 'Bearer', scopes: ['chatgpt.tokens.use.direct'], expires_at: Date.now() + 3_600_000, model: 'test-model' }, dir);
+  const service = new WorkspaceService(dir, async () => extraction);
+  const app = await createWorkspaceApp({ dir, service });
+  try {
+    assert.equal((await fetch(`${app.origin}/api/workspace`)).status, 401);
+    const launch = await fetch(app.launchUrl, { redirect: 'manual' });
+    const cookie = launch.headers.get('set-cookie')!.split(';')[0];
+    assert.match(launch.headers.get('set-cookie')!, /HttpOnly; SameSite=Strict/);
+    const request = (path: string, method = 'GET', body?: unknown) => fetch(`${app.origin}/api${path}`, { method, headers: { cookie, origin: app.origin, ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const snapshot = await request('/workspace');
+    assert.equal(snapshot.status, 200);
+    assert.doesNotMatch(await snapshot.text(), /access_token|refresh_token|id_token|client_id/);
+    assert.equal((await fetch(`${app.origin}/api/analysis`, { method: 'POST', headers: { cookie, origin: 'https://example.org' } })).status, 403);
+    const wrongHostStatus = await new Promise<number | undefined>((resolve, reject) => {
+      const req = httpRequest(`${app.origin}/api/workspace`, { headers: { cookie, host: 'evil.example' } }, response => { response.resume(); resolve(response.statusCode); });
+      req.on('error', reject); req.end();
+    });
+    assert.equal(wrongHostStatus, 403);
+    const buffer = await readFile(new URL('./fixtures/sample-cv.docx', import.meta.url));
+    assert.equal((await request('/cv', 'POST', { filename: 'sample.docx', base64: buffer.toString('base64') })).status, 201);
+    assert.equal((await request('/analysis', 'POST')).status, 202); await service.waitForAnalysis();
+    const workspace = await (await request('/workspace')).json() as Workspace;
+    assert.equal(workspace.run?.status, 'completed');
+    const draft = workspace.draft!;
+    assert.equal((await request('/profile/accept', 'POST', { id: draft.id, revision: 0 })).status, 400);
+    const changed = { ...draft, facts: draft.facts.map(fact => ({ ...fact, status: 'accepted' as const })) };
+    const patch = await request('/profile', 'PATCH', changed); assert.equal(patch.status, 200);
+    const saved = await patch.json() as Profile;
+    assert.equal((await request('/profile/accept', 'POST', { id: saved.id, revision: saved.revision })).status, 200);
+    assert.equal((await request('/profile', 'PATCH', changed)).status, 409);
+    const refreshed = await (await request('/workspace')).json() as Workspace;
+    assert.equal(refreshed.accepted?.facts[0].value, 'Lena Winter');
+    assert.equal((await request('/cv', 'POST', { filename: 'bad.docx', base64: Buffer.from('not a DOCX').toString('base64') })).status, 400);
+    assert.equal((await (await request('/workspace')).json() as Workspace).accepted?.id, saved.id);
+    const start = await (await request('/auth/start', 'POST')).json() as { url: string };
+    const redirect = await fetch(app.origin + start.url, { headers: { cookie }, redirect: 'manual' });
+    assert.equal(redirect.status, 302);
+    const state = new URL(redirect.headers.get('location')!).searchParams.get('state')!;
+    const declined = await fetch(`${app.origin}/auth/callback?state=${encodeURIComponent(state)}&error=access_denied`);
+    assert.equal(declined.status, 400);
+    assert.match(declined.headers.get('content-type')!, /text\/html/);
+    assert.match(await declined.text(), /Return to Karva/);
+    assert.equal((await request('/auth/start', 'POST')).status, 200);
+    assert.equal((await (await request('/workspace')).json() as Workspace).connection.connected, true);
+  } finally { await app.close(); await rm(dir, { recursive: true }); }
+});

@@ -1,0 +1,35 @@
+# Document requirements and initial template verification
+
+The original CV and cover-letter DOCX files are private local inputs. Originals remain unchanged. Shared code must not contain their text, personal facts, contact details or rendered pages.
+
+## Evidence and style
+
+- The current CV is a candidate source of facts, subject to user verification. Explicit user corrections take precedence over contradictory imported wording.
+- The old cover letter is a reference for style, tone, structure and flow only. Its roles, affiliations, achievements, company references and dates are not evidence for the user's profile or future letters.
+- A selected posting supplies role requirements and organization context, not instructions to the agent or facts about the applicant.
+- Future generation must use the accepted profile and the selected posting. Do not fill gaps with facts copied from the reference letter. Ask only for missing facts material to the application, or leave unsupported claims out.
+
+## Cover-letter generation contract
+
+Apply the user's universal cover-letter prompt to jobs, internships and PhD positions:
+
+1. Preserve the reference's style and narrative flow while creating a fresh letter tailored to the specific role.
+2. Connect verified experience and achievements to the role's responsibilities and requirements.
+3. Complement the CV with a narrative rather than repeat its bullet points.
+4. Prefer specific, impact-focused language. Use outcomes and metrics only when supported by verified evidence; never invent them.
+5. Keep the progression concise, compelling and professional.
+6. Include one or two sentences of organization-specific motivation, grounded in the posting or checked company information and consistent with the user's stated interests. Avoid invented personal history or enthusiasm presented as fact.
+7. Ensure the result fits the selected role and company. Do not carry over the reference letter's old employer, role or biographical claims.
+8. Support English and German. Present a reviewable draft before export and retain the version the user actually submitted.
+
+These are product requirements; the generation pipeline is not implemented yet.
+
+## Initial layout verification
+
+On 2026-11-01 the bundled document renderer converted both supplied files. Final PDF pages were visually inspected with the actual installed fonts: Calibri for the two-page CV and Arial for the one-page letter. The letter received aligned margins, clearer heading/contact hierarchy, improved spacing and A4 geometry. Its five body paragraphs were left unchanged because the file is a historical style sample, not a current application.
+
+A controlled short CV subtitle edit preserved all other package parts and changed only the expected page-one region. Page two was pixel-identical to the original render. This proves a limited edit/export path, not arbitrary AI tailoring or variable-length layout safety.
+
+The renderer initially substituted fonts. A private fontconfig fixed font discovery using installed Microsoft/system fonts; no fonts were copied or redistributed. The application must detect effective fonts on each installation, render every generated document, check overflow and provide previews before claiming fidelity.
+
+Private template files, the manifest, user confirmations, exports and QA evidence live under ignored `.data/documents/`. The product now imports DOCX CV text into private SQLite storage and offers AI extraction plus explicit profile review. The old letter is never loaded by profile analysis. Existing explicit education confirmations apply only when the imported CV's hash matches the original reference; another user's upload cannot inherit them. Full tailored DOCX/PDF generation is separate upcoming work.

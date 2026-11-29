@@ -1,0 +1,25 @@
+Use case: ui-mockup. Create the matching My Applications Kanban screen for the supplied REFINED DASHBOARD reference. The reference is a style and app-shell reference, not the content target. Same light professional local job-search app; following Taste Skill's achromatic-ledger app-screen route. Flat full desktop 1536x1024 screenshot, sharp readable text, practical React UI. No perspective/device frame.
+Match true white main canvas, neutral very light gray sidebar, charcoal text #17212A, secondary text #59636D, quiet #E8EBED borders, Plus Jakarta Sans. Sidebar exactly 'Job Search', Dashboard, Discover Jobs, My Applications SELECTED with neutral gray #EEEEEE fill, Profile & Documents, Search & Schedules; Settings and Demo profile below. Navigation icons and text CHARCOAL, no blue active nav. Title 'My Applications' at compact 26px visual size, not a hero. Subtitle '10 opportunities · 6 applications sent'. Small 'Demo data'. Primary button '+ Add application' NEAR BLACK with white text. All other links and controls CHARCOAL; no bright blue anywhere. No gradients or resting shadows. Space and alignment should feel bespoke, calm, precise.
+
+Toolbar: 'Board' selected neutral gray, 'Table' unselected; a search field 'Search applications'; filters 'Role type', 'Location'; small 'Archived', 'Rejected', 'Withdrawn' text links. One consistent control height. No giant pill controls.
+FIVE evenly aligned board columns with QUIET NEUTRAL headers, labeled 'Saved 2', 'Preparing 2', 'Applied 3', 'Interview 2', 'Offer 1'. Do NOT assign a rainbow color to columns or add colored circles. Columns use white or near-white background, subtle vertical separators or gaps, no colored large blocks. White cards with small 8px corners and hairline borders, no company logos/avatars and no decorative chip pile. Each card shows readable title, company, location, employment type, and one next action/date. Clear typography and consistent inner padding.
+10 fictional sample cards exactly:
+Saved 2:
+'Junior Data Analyst', 'Elbe Analytics', 'Berlin · Hybrid', 'Full-time', 'Review opportunity'.
+'AI Research Intern', 'Harbor Health', 'Munich · On-site', 'Internship', 'Review opportunity'.
+Preparing 2:
+'AI Engineering Intern', 'Nordlicht Labs', 'Hamburg · Hybrid', 'Internship', 'Review cover letter'.
+'Data Analyst', 'Alpen Systems', 'Nuremberg · Hybrid', 'Full-time', 'Finish CV review'.
+Applied 3:
+'Junior ML Engineer', 'Havel Data', 'Remote · Germany', 'Full-time', 'Applied 21 Oct'.
+'Data Science Intern', 'Isar Research', 'Munich · Hybrid', 'Internship', 'Applied 28 Oct'.
+'Working Student, Data', 'Mainblick Tech', 'Frankfurt · Hybrid', 'Working student', 'Follow up today'.
+Interview 2:
+'Junior Data Engineer', 'Nordlicht Labs', 'Berlin · Hybrid', 'Full-time', 'Tomorrow · 10:00'.
+'ML Engineering Intern', 'Harbor Health', 'Munich · On-site', 'Internship', '2 Nov · 14:00'.
+Offer 1:
+'Data Analyst', 'Alpen Systems', 'Nuremberg · Hybrid', 'Full-time', 'Review offer details'.
+
+Use a restrained amber text signal ONLY on 'Follow up today', and a restrained dark green text signal ONLY on 'Tomorrow · 10:00'. Everything else is charcoal/slate. No status pills repeating each column name. Each card has a tiny neutral overflow control; actions remain readable words. Do not exaggerate card heights or leave huge empty lower halves inside cards; shorter columns may naturally end sooner.
+At the bottom a compact selected-application detail strip: 'Nordlicht Labs · Junior Data Engineer', small 'Berlin · Full-time'; text actions 'Posting', 'Documents', 'Notes', 'Open application →'. No blue link text. This is a concept with user-maintained application statuses, not auto-submit functionality. No email integration or company module.
+Ensure card titles remain legible and do not overflow columns. If a title needs wrapping, two lines max. No cropped screen edges. High visual craftsmanship, expressive through hierarchy and actual work rather than decoration.

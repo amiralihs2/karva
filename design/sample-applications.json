@@ -1,0 +1,18 @@
+{
+  "demo": true,
+  "asOf": "2026-10-29",
+  "timeZone": "Europe/Berlin",
+  "nextSearchAt": "2026-10-30T09:00:00+01:00",
+  "applications": [
+    {"id":"a1","role":"Junior Data Analyst","company":"Elbe Analytics","location":"Berlin · Hybrid","type":"Full-time","status":"Saved","sentAt":null,"nextAction":"Review opportunity","dueAt":null},
+    {"id":"a2","role":"AI Research Intern","company":"Harbor Health","location":"Munich · On-site","type":"Internship","status":"Saved","sentAt":null,"nextAction":"Review opportunity","dueAt":null},
+    {"id":"a3","role":"AI Engineering Intern","company":"Nordlicht Labs","location":"Hamburg · Hybrid","type":"Internship","status":"Preparing","sentAt":null,"nextAction":"Review cover letter","dueAt":"2026-10-29"},
+    {"id":"a4","role":"Data Analyst","company":"Alpen Systems","location":"Nuremberg · Hybrid","type":"Full-time","status":"Preparing","sentAt":null,"nextAction":"Finish CV review","dueAt":"2026-10-29"},
+    {"id":"a5","role":"Junior ML Engineer","company":"Havel Data","location":"Remote · Germany","type":"Full-time","status":"Applied","sentAt":"2026-10-21","nextAction":"Await response","dueAt":null},
+    {"id":"a6","role":"Data Science Intern","company":"Isar Research","location":"Munich · Hybrid","type":"Internship","status":"Applied","sentAt":"2026-10-28","nextAction":"Await response","dueAt":null},
+    {"id":"a7","role":"Working Student, Data","company":"Mainblick Tech","location":"Frankfurt · Hybrid","type":"Working student","status":"Applied","sentAt":"2026-10-22","nextAction":"Follow up","dueAt":"2026-10-29"},
+    {"id":"a8","role":"Junior Data Engineer","company":"Nordlicht Labs","location":"Berlin · Hybrid","type":"Full-time","status":"Interview","sentAt":"2026-10-13","nextAction":"Prepare for interview","dueAt":"2026-10-30","interviewAt":"2026-10-30T10:00:00+01:00"},
+    {"id":"a9","role":"ML Engineering Intern","company":"Harbor Health","location":"Munich · On-site","type":"Internship","status":"Interview","sentAt":"2026-10-15","nextAction":"Prepare for interview","dueAt":"2026-11-02","interviewAt":"2026-11-02T14:00:00+01:00"},
+    {"id":"a10","role":"Data Analyst","company":"Alpen Systems","location":"Nuremberg · Hybrid","type":"Full-time","status":"Offer","sentAt":"2026-10-07","nextAction":"Review offer details","dueAt":"2026-11-03"}
+  ]
+}
