@@ -14,6 +14,8 @@
   "scripts": {
     "dev": "node --import tsx scripts/app.ts",
     "start": "node --import tsx scripts/app.ts --production",
+    "mac:app": "zsh scripts/build-mac-app.sh",
+    "icon": "node --import tsx scripts/render-icon.ts",
     "build": "vite build --config vite.config.ts",
     "doctor": "node --import tsx scripts/doctor.ts",
     "connect": "node --import tsx scripts/connect.ts",

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Karva app icon: Prisma palette (sunburst yellow → orange, Cool Grey 90 ink). macOS grid: 824px body, 100px margin. -->
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#EDBE45"/>
+      <stop offset=".55" stop-color="#E39A42"/>
+      <stop offset="1" stop-color="#D2703F"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".28"/>
+      <stop offset=".45" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#14202A" flood-opacity=".28"/>
+    </filter>
+    <filter id="glyph" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#14202A" flood-opacity=".22"/>
+    </filter>
+  </defs>
+  <g filter="url(#shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#body)"/>
+  </g>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#sheen)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="#FFFFFF" stroke-opacity=".22" stroke-width="3"/>
+  <g filter="url(#glyph)" fill="none" stroke="#243D4A" stroke-width="74" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M378 318v388"/>
+    <path d="M628 318 446 512l182 194"/>
+  </g>
+  <path d="M768 176c8 40 22 54 62 62-40 8-54 22-62 62-8-40-22-54-62-62 40-8 54-22 62-62z" fill="#FFF6DE"/>
+</svg>

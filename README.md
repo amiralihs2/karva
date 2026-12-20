@@ -13,7 +13,11 @@ npm install
 npm run dev
 ```
 
-The launcher opens a private link on `http://127.0.0.1:4173`. `npm run dev -- --no-open` prints the link without opening a browser. For the production build, run `npm run build`, then `npm start`. Each launch changes the workspace access link; use the new launcher link after a restart. `JOB_AGENT_PORT` selects another port.
+The launcher opens a private link on `http://127.0.0.1:4173`. `npm run dev -- --no-open` prints the link without opening a browser. For the production build, run `npm run build`, then `npm start`. Each launch changes the workspace access link; use the new launcher link after a restart. `JOB_AGENT_PORT` selects another port. Starting Karva while it is already running reopens the running workspace.
+
+### Mac app for the Dock
+
+`npm run mac:app` builds `Karva.app` into `~/Applications` (it needs Xcode's command-line tools for `swiftc`). Drag it onto the Dock. Opening it starts Karva and opens the workspace in your browser; clicking the Dock icon again reopens it; Quit stops Karva. The app runs this folder's code with the Node.js found at build time, so rebuild it after moving the folder or changing Node versions. The icon source is `design/icon/karva-icon.svg`; `npm run icon` re-renders `macos/Karva.icns` and the web touch icon (it uses Google Chrome through Playwright). `Karva.command` remains a Terminal-based alternative.
 
 In Settings, connect ChatGPT and choose an available model. Import a DOCX CV (up to 5 MB), then choose Analyze with AI. Import itself reads the document locally; analysis sends its extracted text to the connected ChatGPT account. Each run has a two-minute timeout, supports cancellation and rejects incomplete output. There is no automatic retry or paid-key fallback.
 
