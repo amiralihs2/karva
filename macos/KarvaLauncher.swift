@@ -1,14 +1,21 @@
-// Karva.app: a Dock launcher for the local Karva server.
-// Launch starts `scripts/app.ts`, opens the workspace link it prints, and keeps the server
-// running while the app is open. Clicking the Dock icon reopens the workspace; Quit stops it.
+// Karva.app: the local Karva server in its own Mac window.
+// Launch starts `scripts/app.ts` and shows the workspace in a WebKit window. Karva's own pages stay in
+// the window; other sites (ChatGPT sign-in, help links) open in the default browser. Quit stops the server.
 import AppKit
+import WebKit
 
-final class Launcher: NSObject, NSApplicationDelegate {
+final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
   private let info = Bundle.main.infoDictionary ?? [:]
   private var server: Process?
   private var workspaceURL: URL?
   private var recentOutput: [String] = []
   private var quitting = false
+  private var window: NSWindow?
+  private var webView: WKWebView?
+  private var popups: [WKWebView] = []
+  private var downloads: [ObjectIdentifier: URL] = [:]
+
+  // MARK: Server
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     buildMenu()
@@ -44,7 +51,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
     for line in text.split(whereSeparator: \.isNewline).map(String.init) {
       recentOutput = Array((recentOutput + [line]).suffix(12))
       for prefix in ["Karva is ready: ", "Karva is already running: "] where line.hasPrefix(prefix) {
-        if let url = URL(string: String(line.dropFirst(prefix.count))) { workspaceURL = url; openWorkspace() }
+        if let url = URL(string: String(line.dropFirst(prefix.count))) { workspaceURL = url; showWorkspace() }
       }
     }
   }
@@ -52,13 +59,9 @@ final class Launcher: NSObject, NSApplicationDelegate {
   private func serverEnded(_ status: Int32) {
     server = nil
     if quitting { return NSApp.reply(toApplicationShouldTerminate: true) }
-    // Exit 0 without our own server means another Karva was already running and was reopened.
-    if status == 0 { return NSApp.terminate(nil) }
+    // Exit 0 after "already running": another Karva owns the server and this window shows it.
+    if status == 0, workspaceURL != nil { return }
     fail("Karva stopped unexpectedly.\n\n" + recentOutput.suffix(6).joined(separator: "\n"))
-  }
-
-  private func openWorkspace() {
-    if let url = workspaceURL { NSWorkspace.shared.open(url) }
   }
 
   private func fail(_ message: String) {
@@ -67,31 +70,197 @@ final class Launcher: NSObject, NSApplicationDelegate {
     alert.informativeText = message
     alert.alertStyle = .warning
     alert.runModal()
-    NSApp.terminate(nil)
+    quitting = false
+    server?.terminate()
+    exit(1)
   }
+
+  // MARK: Window
+
+  private func showWorkspace() {
+    guard let url = workspaceURL else { return }
+    if window == nil {
+      let configuration = WKWebViewConfiguration()
+      configuration.websiteDataStore = .default()
+      let web = WKWebView(frame: .zero, configuration: configuration)
+      web.navigationDelegate = self
+      web.uiDelegate = self
+      web.allowsBackForwardNavigationGestures = true
+      if #available(macOS 13.3, *) { web.isInspectable = true }
+      let created = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 860),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+      created.title = "Karva"
+      created.minSize = NSSize(width: 420, height: 560)
+      created.contentView = web
+      created.isReleasedWhenClosed = false
+      created.tabbingMode = .disallowed
+      created.delegate = self
+      if !created.setFrameUsingName("KarvaWorkspace") { created.center() }
+      created.setFrameAutosaveName("KarvaWorkspace")
+      window = created
+      webView = web
+      web.load(URLRequest(url: url))
+    }
+    window?.makeKeyAndOrderFront(nil)
+    NSApp.activate()
+  }
+
+  private func isWorkspace(_ url: URL) -> Bool {
+    guard let workspaceURL else { return false }
+    return url.scheme == workspaceURL.scheme && url.host == workspaceURL.host && url.port == workspaceURL.port
+  }
+
+  // MARK: Navigation
+
+  func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+    guard let url = action.request.url else { return decisionHandler(.cancel) }
+    if ["about", "blob", "data"].contains(url.scheme ?? "") { return decisionHandler(.allow) }
+    if isWorkspace(url) {
+      if action.shouldPerformDownload { return decisionHandler(.download) }
+      // A hidden pop-up may only open the sign-in start page, which then redirects to ChatGPT.
+      if popups.contains(webView), !url.path.hasPrefix("/auth/start/") {
+        self.webView?.load(action.request)
+        close(popup: webView)
+        return decisionHandler(.cancel)
+      }
+      return decisionHandler(.allow)
+    }
+    NSWorkspace.shared.open(url)
+    if popups.contains(webView) { close(popup: webView) }
+    decisionHandler(.cancel)
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+    let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased() ?? ""
+    decisionHandler(!response.canShowMIMEType || disposition.hasPrefix("attachment") ? .download : .allow)
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
+
+  // Links with target="_blank" and window.open(): external pages go to the browser; the sign-in pop-up stays hidden.
+  func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+    if let url = action.request.url, url.scheme == "http" || url.scheme == "https" {
+      if isWorkspace(url) { self.webView?.load(action.request) } else { NSWorkspace.shared.open(url) }
+      return nil
+    }
+    let popup = WKWebView(frame: .zero, configuration: configuration)
+    popup.navigationDelegate = self
+    popup.uiDelegate = self
+    popups.append(popup)
+    return popup
+  }
+
+  func webViewDidClose(_ webView: WKWebView) { close(popup: webView) }
+
+  private func close(popup: WKWebView) {
+    popup.stopLoading()
+    popups.removeAll { $0 == popup }
+  }
+
+  // MARK: Files
+
+  func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor ([URL]?) -> Void) {
+    let panel = NSOpenPanel()
+    panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+    panel.canChooseDirectories = parameters.allowsDirectories
+    panel.canChooseFiles = true
+    guard let window else { return completionHandler(panel.runModal() == .OK ? panel.urls : nil) }
+    panel.beginSheetModal(for: window) { completionHandler($0 == .OK ? panel.urls : nil) }
+  }
+
+  func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.delegate = self }
+  func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { download.delegate = self }
+
+  func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping @MainActor (URL?) -> Void) {
+    let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+    let name = (suggestedFilename as NSString).deletingPathExtension
+    let ext = (suggestedFilename as NSString).pathExtension
+    var target = folder.appendingPathComponent(suggestedFilename)
+    var copy = 2
+    while FileManager.default.fileExists(atPath: target.path) {
+      target = folder.appendingPathComponent(ext.isEmpty ? "\(name) \(copy)" : "\(name) \(copy).\(ext)")
+      copy += 1
+    }
+    downloads[ObjectIdentifier(download)] = target
+    completionHandler(target)
+  }
+
+  func downloadDidFinish(_ download: WKDownload) {
+    if let target = downloads.removeValue(forKey: ObjectIdentifier(download)) { NSWorkspace.shared.activateFileViewerSelecting([target]) }
+  }
+
+  func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+    downloads.removeValue(forKey: ObjectIdentifier(download))
+  }
+
+  // MARK: Menus
 
   private func buildMenu() {
     let main = NSMenu()
-    let appItem = NSMenuItem()
-    let appMenu = NSMenu()
-    appMenu.addItem(withTitle: "Open Karva", action: #selector(openFromMenu), keyEquivalent: "o").target = self
-    appMenu.addItem(.separator())
-    appMenu.addItem(withTitle: "Quit Karva", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-    appItem.submenu = appMenu
-    main.addItem(appItem)
+    func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenu {
+      let item = NSMenuItem()
+      let menu = NSMenu(title: title)
+      items.forEach(menu.addItem)
+      item.submenu = menu
+      main.addItem(item)
+      return menu
+    }
+    func entry(_ title: String, _ action: Selector?, _ key: String, _ modifiers: NSEvent.ModifierFlags = .command, target: AnyObject? = nil) -> NSMenuItem {
+      let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+      item.keyEquivalentModifierMask = modifiers
+      item.target = target
+      return item
+    }
+    _ = submenu("Karva", [
+      entry("About Karva", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
+      .separator(),
+      entry("Open in Browser", #selector(openInBrowser), "b", [.command, .shift], target: self),
+      .separator(),
+      entry("Hide Karva", #selector(NSApplication.hide(_:)), "h"),
+      entry("Quit Karva", #selector(NSApplication.terminate(_:)), "q"),
+    ])
+    _ = submenu("Edit", [
+      entry("Undo", Selector(("undo:")), "z"),
+      entry("Redo", Selector(("redo:")), "z", [.command, .shift]),
+      .separator(),
+      entry("Cut", #selector(NSText.cut(_:)), "x"),
+      entry("Copy", #selector(NSText.copy(_:)), "c"),
+      entry("Paste", #selector(NSText.paste(_:)), "v"),
+      entry("Select All", #selector(NSText.selectAll(_:)), "a"),
+    ])
+    _ = submenu("View", [
+      entry("Reload", #selector(reload), "r", target: self),
+      .separator(),
+      entry("Actual Size", #selector(actualSize), "0", target: self),
+      entry("Zoom In", #selector(zoomIn), "=", target: self),
+      entry("Zoom Out", #selector(zoomOut), "-", target: self),
+    ])
+    let windowMenu = submenu("Window", [
+      entry("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
+      entry("Zoom", #selector(NSWindow.performZoom(_:)), ""),
+      entry("Close", #selector(NSWindow.performClose(_:)), "w"),
+    ])
     NSApp.mainMenu = main
+    NSApp.windowsMenu = windowMenu
   }
 
-  @objc private func openFromMenu() { openWorkspace() }
+  @objc private func openInBrowser() { if let url = webView?.url ?? workspaceURL { NSWorkspace.shared.open(url) } }
+  @objc private func reload() { webView?.reload() }
+  @objc private func actualSize() { webView?.pageZoom = 1 }
+  @objc private func zoomIn() { if let web = webView { web.pageZoom = min(web.pageZoom + 0.1, 2) } }
+  @objc private func zoomOut() { if let web = webView { web.pageZoom = max(web.pageZoom - 0.1, 0.6) } }
+
+  // MARK: App lifecycle
 
   func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
     let menu = NSMenu()
-    menu.addItem(withTitle: "Open Karva", action: #selector(openFromMenu), keyEquivalent: "").target = self
+    menu.addItem(withTitle: "Open in Browser", action: #selector(openInBrowser), keyEquivalent: "").target = self
     return menu
   }
 
+  // Closing the window keeps Karva running in the Dock; clicking the icon brings it back.
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-    openWorkspace()
+    showWorkspace()
     return false
   }
 

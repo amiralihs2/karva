@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds Karva.app (Dock launcher) into ~/Applications. Run from anywhere: npm run mac:app
+# Builds Karva.app (native window for the local Karva server) into ~/Applications. Run from anywhere: npm run mac:app
 set -euo pipefail
 repository="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 node_path="$(command -v node || true)"
@@ -8,7 +8,7 @@ build="$(mktemp -d)"
 trap 'rm -rf "$build"' EXIT
 
 mkdir -p "$build/Karva.app/Contents/MacOS" "$build/Karva.app/Contents/Resources"
-swiftc -O -framework AppKit "$repository/macos/KarvaLauncher.swift" -o "$build/Karva.app/Contents/MacOS/Karva"
+swiftc -O -framework AppKit -framework WebKit "$repository/macos/KarvaLauncher.swift" -o "$build/Karva.app/Contents/MacOS/Karva"
 cp "$repository/macos/Karva.icns" "$build/Karva.app/Contents/Resources/Karva.icns"
 version="$(git -C "$repository" rev-parse --short HEAD 2>/dev/null || echo dev)"
 cat > "$build/Karva.app/Contents/Info.plist" <<PLIST
@@ -26,6 +26,7 @@ cat > "$build/Karva.app/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>KarvaRepository</key><string>${repository//&/&amp;}</string>
   <key>KarvaNode</key><string>${node_path//&/&amp;}</string>
 </dict></plist>
