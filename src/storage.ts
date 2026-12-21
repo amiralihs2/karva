@@ -4,6 +4,16 @@ import { resolve, join } from 'node:path';
 
 export const dataDir = () => resolve(process.env.JOB_AGENT_DATA_DIR ?? '.data');
 
+/** Whether a lock's process still exists. EPERM means the pid was reused by another user's process, so it is not Karva. */
+export function processAlive(pid: number, kill: (pid: number, signal: number) => unknown = (target, signal) => process.kill(target, signal)) {
+  try { kill(pid, 0); return true; }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ESRCH' || code === 'EPERM') return false;
+    throw error;
+  }
+}
+
 export async function prepareDataDir(dir = dataDir()) {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const stat = await lstat(dir);

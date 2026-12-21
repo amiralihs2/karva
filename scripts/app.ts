@@ -2,7 +2,7 @@ import { open, readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createWorkspaceApp } from '../src/server.ts';
-import { dataDir, prepareDataDir, writeJson } from '../src/storage.ts';
+import { dataDir, prepareDataDir, processAlive, writeJson } from '../src/storage.ts';
 
 process.umask(0o077);
 const dir = await prepareDataDir(dataDir());
@@ -14,16 +14,16 @@ const openInBrowser = (url: string) => {
 };
 try {
   const old = JSON.parse(await readFile(lockPath, 'utf8')) as { pid: number };
-  let running = true;
-  try { process.kill(old.pid, 0); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; running = false; }
-  if (running) {
-    // A second launch reopens the running workspace instead of failing.
-    const launch = JSON.parse(await readFile(join(dir, 'workspace-launch.json'), 'utf8').catch(() => '{}')) as { url?: string; pid?: number };
-    if (!launch.url || launch.pid !== old.pid) throw new Error('Karva is already running. Open its existing workspace link.');
-    console.log(`Karva is already running: ${launch.url}`);
-    openInBrowser(launch.url);
-    process.exit(0);
+  if (processAlive(old.pid)) {
+    // A second launch reopens the running workspace. A reused pid whose server does not answer is a stale lock.
+    const launch = JSON.parse(await readFile(join(dir, 'workspace-launch.json'), 'utf8').catch(() => '{}')) as { url?: string; origin?: string; pid?: number };
+    const answering = launch.url && launch.origin && launch.pid === old.pid
+      && await fetch(launch.origin, { signal: AbortSignal.timeout(1500) }).then(() => true, () => false);
+    if (answering) {
+      console.log(`Karva is already running: ${launch.url}`);
+      openInBrowser(launch.url!);
+      process.exit(0);
+    }
   }
   await unlink(lockPath);
 } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
