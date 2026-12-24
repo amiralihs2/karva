@@ -244,6 +244,7 @@ input[type=checkbox] { width: var(--icon-size); height: var(--icon-size); margin
 .settings-row .field { width: 100%; }
 .state { display: inline-flex; align-items: center; gap: var(--s2); font-weight: 500; overflow-wrap: anywhere; }
 .note { display: grid; grid-template-columns: var(--icon-tile) minmax(0, 1fr); gap: var(--s3); }
+.changes { display: grid; gap: var(--s1); margin-top: var(--s2); padding-left: var(--s4); list-style: disc; color: var(--text-2); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 
 /* Dialogs and loading */
 .dialog { width: min(var(--dialog-width), calc(100vw - var(--s8))); padding: var(--s6); border: var(--hairline) solid var(--border-strong); border-radius: var(--r-lg); background: var(--surface); color: var(--text); box-shadow: var(--shadow-card); }

@@ -10,6 +10,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
   private var workspaceURL: URL?
   private var recentOutput: [String] = []
   private var quitting = false
+  private var finishingUpdate = false
   private var window: NSWindow?
   private var webView: WKWebView?
   private var popups: [WKWebView] = []
@@ -19,10 +20,22 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     buildMenu()
+    startServer()
+  }
+
+  private func startServer() {
+    recentOutput = []
     guard let repository = info["KarvaRepository"] as? String, FileManager.default.fileExists(atPath: repository + "/scripts/app.ts") else {
       return fail("Karva's project folder was not found. Rebuild the app with `npm run mac:app` from the Karva folder.")
     }
+    // Undoes an update that was cut off by a power loss or forced quit, before anything depends on it.
+    let recovery = Process()
+    recovery.executableURL = URL(fileURLWithPath: "/bin/sh")
+    recovery.arguments = [repository + "/scripts/recover-update.sh"]
+    try? recovery.run()
+    recovery.waitUntilExit()
     let process = Process()
+    process.environment = ProcessInfo.processInfo.environment.merging(["KARVA_APP_PATH": Bundle.main.bundlePath]) { $1 }
     process.currentDirectoryURL = URL(fileURLWithPath: repository)
     if let node = info["KarvaNode"] as? String, FileManager.default.isExecutableFile(atPath: node) {
       process.executableURL = URL(fileURLWithPath: node)
@@ -50,8 +63,9 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
   private func read(_ text: String) {
     for line in text.split(whereSeparator: \.isNewline).map(String.init) {
       recentOutput = Array((recentOutput + [line]).suffix(12))
+      if line.hasPrefix("Karva is finishing an update") { finishingUpdate = true }
       for prefix in ["Karva is ready: ", "Karva is already running: "] where line.hasPrefix(prefix) {
-        if let url = URL(string: String(line.dropFirst(prefix.count))) { workspaceURL = url; showWorkspace() }
+        if let url = URL(string: String(line.dropFirst(prefix.count))) { workspaceURL = url; showWorkspace(loading: url) }
       }
     }
   }
@@ -59,9 +73,19 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
   private func serverEnded(_ status: Int32) {
     server = nil
     if quitting { return NSApp.reply(toApplicationShouldTerminate: true) }
+    // After an update the server asks for a restart (75), or for this app to reopen as its new version (76).
+    if status == 75 { return startServer() }
+    if status == 76 { return reopen() }
     // Exit 0 after "already running": another Karva owns the server and this window shows it.
     if status == 0, workspaceURL != nil { return }
     fail("Karva stopped unexpectedly.\n\n" + recentOutput.suffix(6).joined(separator: "\n"))
+  }
+
+  private func reopen() {
+    let opener = Process()
+    opener.executableURL = URL(fileURLWithPath: "/bin/sh")
+    opener.arguments = ["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open \"$2\"", "sh", String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundlePath]
+    do { try opener.run(); NSApp.terminate(nil) } catch { startServer() }
   }
 
   private func fail(_ message: String) {
@@ -77,7 +101,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
 
   // MARK: Window
 
-  private func showWorkspace() {
+  private func showWorkspace(loading fresh: URL? = nil) {
     guard let url = workspaceURL else { return }
     if window == nil {
       let configuration = WKWebViewConfiguration()
@@ -100,6 +124,9 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
       window = created
       webView = web
       web.load(URLRequest(url: url))
+    } else if let fresh {
+      // A restarted server has a new private link.
+      webView?.load(URLRequest(url: fresh))
     }
     window?.makeKeyAndOrderFront(nil)
     NSApp.activate()
@@ -213,6 +240,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     }
     _ = submenu("Karva", [
       entry("About Karva", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
+      entry("Check for Updates…", #selector(checkForUpdates), "", target: self),
       .separator(),
       entry("Open in Browser", #selector(openInBrowser), "b", [.command, .shift], target: self),
       .separator(),
@@ -245,6 +273,10 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
   }
 
   @objc private func openInBrowser() { if let url = webView?.url ?? workspaceURL { NSWorkspace.shared.open(url) } }
+  @objc private func checkForUpdates() {
+    showWorkspace()
+    webView?.evaluateJavaScript("location.hash = '#/settings'; window.dispatchEvent(new Event('karva-check-updates'))")
+  }
   @objc private func reload() { webView?.reload() }
   @objc private func actualSize() { webView?.pageZoom = 1 }
   @objc private func zoomIn() { if let web = webView { web.pageZoom = min(web.pageZoom + 0.1, 2) } }
@@ -269,7 +301,8 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     quitting = true
     server.interrupt() // SIGINT: scripts/app.ts closes the server and releases its lock.
     DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-      guard let self, self.server?.isRunning == true else { return }
+      // Never stop halfway through an update; quitting completes when it is done.
+      guard let self, self.server?.isRunning == true, !self.finishingUpdate else { return }
       self.server?.terminate()
     }
     return .terminateLater

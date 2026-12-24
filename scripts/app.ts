@@ -2,6 +2,8 @@ import { open, readFile, readdir, stat, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createWorkspaceApp } from '../src/server.ts';
+import { Updater, type RestartKind } from '../src/update.ts';
+import type { WorkspaceService } from '../src/workspace.ts';
 import { dataDir, prepareDataDir, processAlive, writeJson } from '../src/storage.ts';
 
 process.umask(0o077);
@@ -39,16 +41,40 @@ const production = process.argv.includes('--production');
 const lock = await open(lockPath, 'wx', 0o600);
 await lock.writeFile(JSON.stringify({ pid: process.pid }));
 let app: Awaited<ReturnType<typeof createWorkspaceApp>> | undefined;
-async function shutdown() {
+let closing: Promise<void> | undefined;
+// Quitting during an update waits for it: stopping halfway would leave a broken version behind.
+const shutdown = () => closing ??= (async () => {
   try { await app?.close(); }
   finally { await lock.close(); await unlink(lockPath).catch(() => {}); }
+})();
+let quitting = false;
+/** Karva.app restarts its server on 75 and reopens itself on 76. Started from a terminal, Karva replaces itself. */
+async function restart(kind: RestartKind) {
+  if (quitting) return;
+  // Let the interface read the final status first.
+  await new Promise(done => setTimeout(done, 1500));
+  if (quitting) return;
+  await shutdown();
+  if (process.env.KARVA_APP_PATH) process.exit(kind === 'app' ? 76 : 75);
+  const next = spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], { stdio: 'inherit' });
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => next.kill(signal));
+  next.once('exit', code => process.exit(code ?? 0));
 }
 try {
   if (production) await ensureBuild();
-  app = await createWorkspaceApp({ dir, port: Number(process.env.JOB_AGENT_PORT ?? 4173), dev: !production });
+  const updater = production && !process.env.KARVA_NO_UPDATES ? (service: WorkspaceService) => new Updater({
+    repository: process.cwd(), appPath: process.env.KARVA_APP_PATH,
+    backup: () => { service.database.backup(); }, restart: kind => { void restart(kind); } }) : undefined;
+  app = await createWorkspaceApp({ dir, port: Number(process.env.JOB_AGENT_PORT ?? 4173), dev: !production, updater });
   await writeJson('workspace-launch.json', { url: app.launchUrl, origin: app.origin, pid: process.pid }, dir);
   console.log(`Karva is ready: ${app.launchUrl}`);
   console.log('Your documents and profile stay in this private local workspace. Press Ctrl+C to stop.');
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void shutdown().then(() => process.exit(0)); });
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => {
+    if (closing) return;
+    quitting = true;
+    if (app?.updater?.installing) console.log('Karva is finishing an update and will quit after it.');
+    void shutdown().then(() => process.exit(0));
+  });
   openInBrowser(app.launchUrl);
+  app.updater?.start();
 } catch (error) { await shutdown(); console.error(error instanceof Error ? error.message : 'Could not start Karva.'); process.exitCode = 1; }

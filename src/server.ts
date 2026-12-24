@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { AppError } from './domain.ts';
 import { prepareDataDir } from './storage.ts';
 import { suppliedCv, suppliedCvPreview, maxCvBytes } from './documents.ts';
+import type { Updater } from './update.ts';
 import { WorkspaceService } from './workspace.ts';
 import { authorizationUrl, callbackCode, completeAuthorization, hostId, loadCredentials, newAttempt, type AuthorizationAttempt } from './siwc.ts';
 import { listModels } from './transport.ts';
@@ -30,9 +31,10 @@ function authResult(response: ServerResponse, success: boolean) {
   response.writeHead(success ? 200 : 400, { 'content-type': 'text/html; charset=utf-8' }).end(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Karva · ${success ? 'Connected' : 'Connection incomplete'}</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:520px;margin:12vh auto;padding:24px;color:#17212a}h1{font-size:26px}a{display:inline-block;margin-top:16px;padding:10px 18px;background:#1c2832;color:white;border-radius:6px;text-decoration:none}</style><h1>${success ? 'ChatGPT connected' : 'Connection incomplete'}</h1><p>${success ? 'Your ChatGPT connection is saved in your local workspace.' : 'Sign-in could not be verified or plan usage was not enabled. Your previous connection was kept. Return to Settings to try again.'}</p><a href="/#/settings">Return to Karva</a></html>`);
 }
 
-export async function createWorkspaceApp(options: { dir: string; port?: number; dev?: boolean; service?: WorkspaceService }) {
+export async function createWorkspaceApp(options: { dir: string; port?: number; dev?: boolean; service?: WorkspaceService; updater?: (service: WorkspaceService) => Updater }) {
   const dir = await prepareDataDir(options.dir);
   const service = options.service ?? new WorkspaceService(dir);
+  const updater = options.updater?.(service);
   const launchSecret = randomBytes(32).toString('base64url');
   const sessionSecret = randomBytes(32).toString('base64url');
   let origin = '';
@@ -77,6 +79,14 @@ export async function createWorkspaceApp(options: { dir: string; port?: number; 
         response.writeHead(401, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><html lang="en"><meta charset="utf-8"><title>Karva · Open workspace</title><body><h1>Open your local workspace</h1><p>Use the link printed by the Karva launcher to open this private workspace.</p></body></html>'); return;
       }
       if (!['GET', 'HEAD'].includes(request.method ?? '') && request.headers.origin !== origin) throw new AppError(403, 'This action must come from the local workspace.');
+      if (url.pathname === '/api/update' && request.method === 'GET') { reply(response, 200, updater?.snapshot() ?? { state: 'blocked', changes: [], message: 'Updates are turned off here.' }); return; }
+      if (updater && url.pathname === '/api/update/check' && request.method === 'POST') { reply(response, 200, updater.installing ? updater.snapshot() : await updater.check()); return; }
+      if (updater && url.pathname === '/api/update/install' && request.method === 'POST') {
+        const { commit } = z.object({ commit: z.string().regex(/^[0-9a-f]{40,64}$/) }).parse(await jsonBody(request));
+        if (service.analysing || authorizationCompleting) throw new AppError(409, 'Wait until Karva has finished what it’s doing, then update.');
+        updater.install(commit); reply(response, 202, updater.snapshot()); return;
+      }
+      if (updater?.installing && request.method !== 'GET') throw new AppError(409, 'Karva is updating. Try again when it has restarted.');
       if (url.pathname === '/api/workspace' && request.method === 'GET') { reply(response, 200, await service.snapshot()); return; }
       const cvPreview = /^\/api\/cv\/([a-f0-9-]{36})\/preview$/.exec(url.pathname);
       if (cvPreview && request.method === 'GET') {
@@ -155,7 +165,7 @@ export async function createWorkspaceApp(options: { dir: string; port?: number; 
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Could not open local workspace.');
   origin = `http://127.0.0.1:${address.port}`;
-  return { server, service, origin, launchUrl: `${origin}/launch/${launchSecret}`,
-    close: async () => { await service.close(); await vite?.close(); server.closeAllConnections(); await new Promise<void>((done, reject) => server.close(error => error ? reject(error) : done())); },
+  return { server, service, updater, origin, launchUrl: `${origin}/launch/${launchSecret}`,
+    close: async () => { await updater?.stop(); await service.close(); await vite?.close(); server.closeAllConnections(); await new Promise<void>((done, reject) => server.close(error => error ? reject(error) : done())); },
   };
 }

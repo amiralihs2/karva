@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react';
 import { ArrowUpRight, Check, ChevronDown, LoaderCircle, LockKeyhole, PenLine, RefreshCw } from 'lucide-react';
 import type { WorkspaceController } from '../useWorkspace.ts';
 import { api } from '../api.ts';
+import type { UpdateController } from '../useUpdates.ts';
+import { UpdateCard } from '../components/UpdateCard.tsx';
 import { Notice, PageIntro } from '../components/Primitives.tsx';
 
 type Model = { slug: string; display_name: string };
-export function SettingsPage({ controller }: { controller: WorkspaceController }) {
+export function SettingsPage({ controller, updates }: { controller: WorkspaceController; updates: UpdateController }) {
   const { workspace, busy, perform, refresh, setError } = controller;
   const [models, setModels] = useState<Model[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
@@ -38,7 +40,7 @@ export function SettingsPage({ controller }: { controller: WorkspaceController }
     });
     if (!success) popup?.close(); else { setPreviousExpiry(workspace?.connection.expiresAt); setConnecting(true); }
   };
-  return <div className="page"><PageIntro title="Settings">Your ChatGPT account, the model Karva uses, and your data.</PageIntro>{controller.error ? <Notice tone="error">{controller.error}</Notice> : null}
+  return <div className="page"><PageIntro title="Settings">Your ChatGPT account, the model Karva uses, updates and your data.</PageIntro>{controller.error ? <Notice tone="error">{controller.error}</Notice> : null}
     <section className="settings-row"><div><h2 className="card-title">ChatGPT account</h2><p>Karva runs on your own ChatGPT plan.</p><a className="link" href="https://chatgpt.com/#settings" target="_blank" rel="noreferrer">Manage plan and usage<ArrowUpRight /></a></div>
       <div className="card"><p className="state"><span className={`status-dot ${connected ? 'connected' : ''}`} />{connected ? `Connected${workspace?.connection.email ? ` as ${workspace.connection.email}` : ''}` : 'Not connected'}</p>
         <p className="helper">{connecting ? 'Finish signing in in your browser. This page updates by itself. If you closed that page, start again.' : connected ? 'Reconnect if ChatGPT asks you to sign in again.' : 'You sign in in your browser. Karva never sees your password.'}</p>
@@ -47,6 +49,7 @@ export function SettingsPage({ controller }: { controller: WorkspaceController }
       <div className="card"><div className="field"><label htmlFor="model-select">Model</label><div className="select"><select id="model-select" value={model} disabled={!connected || loadingModels || busy} onChange={event => setModel(event.target.value)}>{models.length ? models.map(item => <option key={item.slug} value={item.slug}>{item.display_name || item.slug}</option>) : <option value={model}>{loadingModels ? 'Loading models…' : model || 'Connect ChatGPT first'}</option>}</select><ChevronDown /></div></div>
         {modelError ? <Notice tone="error">{modelError}</Notice> : null}<p className="helper">Each analysis uses your plan’s allowance. Karva never switches to paid usage.</p>
         <button className="button secondary" disabled={busy || !model || !models.length || model === workspace?.connection.model} onClick={() => { setError(''); void perform(() => api('/model', { method: 'POST', body: { model } })); }}>{model && model === workspace?.connection.model ? <><Check />Model saved</> : 'Save model'}</button></div></section>
+    <section className="settings-row"><div><h2 className="card-title">Updates</h2><p>New versions of Karva come from its GitHub page.</p></div><UpdateCard updates={updates} /></section>
     <section className="settings-row"><div><h2 className="card-title">Your data</h2><p>What Karva keeps and what it shares.</p></div>
       <div className="card">{[
         { icon: LockKeyhole, title: 'Stored on this computer', text: 'Your CV and profile stay here. Only your CV text goes to ChatGPT, and only when you start an analysis.' },

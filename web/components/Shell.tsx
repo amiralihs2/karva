@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowUpRight, ChevronDown, Menu, Moon, Sun } from 'lucide-react';
+import { ArrowUpRight, ChevronDown, Download, Menu, Moon, Sun } from 'lucide-react';
 import { Dialog } from './Primitives.tsx';
 import type { Connection } from '../../src/domain.ts';
 
@@ -13,7 +13,7 @@ function savedTheme() {
   } catch { /* The system setting works without browser storage. */ }
 }
 
-export function Shell({ page, connection, busy, onDisconnect, children }: { page: Page; connection?: Connection; busy: boolean; onDisconnect: () => Promise<boolean>; children: ReactNode }) {
+export function Shell({ page, updateReady, connection, busy, onDisconnect, children }: { page: Page; updateReady: boolean; connection?: Connection; busy: boolean; onDisconnect: () => Promise<boolean>; children: ReactNode }) {
   const [theme, setTheme] = useState(savedTheme);
   const [systemDark, setSystemDark] = useState(darkPreference.matches);
   const [disconnecting, setDisconnecting] = useState(false);
@@ -53,6 +53,7 @@ export function Shell({ page, connection, busy, onDisconnect, children }: { page
           {navigationLinks()}
         </nav>
         <div className="topbar-tools">
+          {updateReady ? <a className="button secondary small" href="#/settings"><Download />Update</a> : null}
           {themeButton}
           <details ref={account} className="menu" onBlur={event => {
             if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;

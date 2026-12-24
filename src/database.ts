@@ -1,12 +1,12 @@
 import { DatabaseSync } from 'node:sqlite';
-import { chmodSync, lstatSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AnalysisRun, CvDocument, Profile } from './domain.ts';
 import { AppError, profileSchema } from './domain.ts';
 
 export class WorkspaceDatabase {
   readonly db: DatabaseSync;
-  constructor(dir: string) {
+  constructor(private readonly dir: string) {
     const path = join(dir, 'workspace.sqlite');
     try { if (lstatSync(path).isSymbolicLink()) throw new Error('Database must not be a symbolic link.'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
@@ -30,6 +30,16 @@ export class WorkspaceDatabase {
     }
   }
   close() { this.db.close(); }
+  /** Writes a consistent copy next to the workspace and keeps the three newest. */
+  backup(now = new Date()) {
+    const dir = join(this.dir, 'backups');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const path = join(dir, `workspace-${now.toISOString().replace(/[:.]/g, '-')}.sqlite`);
+    this.db.prepare('VACUUM INTO ?').run(path);
+    chmodSync(path, 0o600);
+    for (const old of readdirSync(dir).filter(name => /^workspace-.*\.sqlite$/.test(name)).sort().slice(0, -3)) unlinkSync(join(dir, old));
+    return path;
+  }
   getState<T>(key: string): T | undefined {
     const row = this.db.prepare('SELECT value FROM state WHERE key = ?').get(key);
     return row ? JSON.parse(String(row.value)) as T : undefined;

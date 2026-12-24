@@ -12,8 +12,8 @@
     }
   },
   "scripts": {
-    "dev": "node --import tsx scripts/app.ts",
-    "start": "node --import tsx scripts/app.ts --production",
+    "dev": "sh scripts/recover-update.sh && node --import tsx scripts/app.ts",
+    "start": "sh scripts/recover-update.sh && node --import tsx scripts/app.ts --production",
     "mac:app": "zsh scripts/build-mac-app.sh",
     "icon": "node --import tsx scripts/render-icon.ts",
     "build": "vite build --config vite.config.ts",

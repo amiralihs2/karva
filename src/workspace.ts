@@ -106,6 +106,7 @@ export class WorkspaceService {
       });
     }, this.dir);
   }
+  get analysing() { return !!this.active; }
   cancelAnalysis() { this.active?.controller.abort(); }
   async waitForAnalysis() { await this.active?.done; }
   updateDraft(input: unknown) {

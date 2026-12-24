@@ -25,3 +25,6 @@ design/concepts/prompts.md
 
 # Per-task git worktrees used by the agent team
 .worktrees/
+
+# Previous version, kept while an update installs
+*.previous/

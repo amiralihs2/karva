@@ -51,6 +51,11 @@ export type Workspace = {
   document?: CvDocument; draft?: Profile; accepted?: Profile; run?: AnalysisRun;
   connection: Connection; suppliedCvAvailable: boolean; evidencePages?: Record<string, number>;
 };
+export type UpdateStatus = {
+  state: 'checking' | 'current' | 'available' | 'blocked' | 'failed' | 'installing' | 'restarting';
+  current?: { commit: string; date: string }; latest?: { commit: string; date: string };
+  changes: string[]; step?: 'backup' | 'download' | 'packages' | 'build' | 'trial'; checkedAt?: string; message?: string;
+};
 export class AppError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
