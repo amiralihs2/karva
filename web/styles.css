@@ -377,6 +377,11 @@ textarea.tall { min-height: var(--textarea-tall); line-height: 1.6; }
 .companies li > span { color: var(--text-3); font-size: var(--fs-sm); text-align: right; overflow-wrap: anywhere; }
 .companies li > .failed { color: var(--negative); }
 .companies .check { overflow-wrap: anywhere; }
+.ai-parts { width: 100%; }
+.ai-parts li { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 5fr) minmax(0, 3fr); gap: var(--s3) var(--s4); padding-block: var(--s4); border-top: var(--hairline) solid var(--border); }
+.ai-parts li:first-child { padding-top: 0; border-top: 0; }
+.ai-parts h3 { font-size: var(--fs-md); font-weight: 500; }
+.ai-parts li > :has(> .notice) { grid-column: 1 / -1; }
 
 /* Dialogs and loading */
 .dialog { width: min(var(--dialog-width), calc(100vw - var(--s8))); padding: var(--s6); border: var(--hairline) solid var(--border-strong); border-radius: var(--r-lg); background: var(--surface); color: var(--text); box-shadow: var(--shadow-card); }
@@ -461,6 +466,7 @@ textarea.tall { min-height: var(--textarea-tall); line-height: 1.6; }
   .requirement :is(dt, dd) { grid-column: 1; }
   .requirement dt:not(:first-child) { margin-top: var(--s1); }
   .companies li { gap: 0 var(--s3); grid-template-columns: minmax(0, 1fr) var(--button-small); }
+  .ai-parts li { grid-template-columns: minmax(0, 1fr); }
   .companies li > span { grid-area: 2 / 1; padding-left: var(--s6); text-align: left; }
 }
 @media (pointer: coarse) {

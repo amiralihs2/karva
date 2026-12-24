@@ -19,7 +19,7 @@ The launcher opens a private link on `http://127.0.0.1:4173`. `npm run dev -- --
 
 `npm run mac:app` builds `Karva.app` into `~/Applications` (it needs Xcode's command-line tools for `swiftc`). Drag it onto the Dock. It is a native Mac app: opening it starts Karva and shows the workspace in its own window (WebKit), with the usual Edit, View and Window menus. Karva's own pages stay in the window; other sites, such as ChatGPT sign-in and help links, open in your default browser, and Settings updates by itself when sign-in finishes. File choosers use the Mac Open panel, and downloads go to Downloads. Closing the window keeps Karva running; click the Dock icon to bring it back, or use Karva → Open in Browser. Quit stops Karva. An app built before Karva could update itself must be rebuilt once. It runs the finished build, not the development server. The app runs this folder's code with the Node.js found at build time, so rebuild it after moving the folder or changing Node versions. The icon source is `design/icon/karva-icon.svg`; `npm run icon` re-renders `macos/Karva.icns` and the web touch icon (it uses Google Chrome through Playwright). `Karva.command` remains a Terminal-based alternative.
 
-In Settings, connect ChatGPT and choose an available model. Import a DOCX CV (up to 5 MB), then choose Analyze with AI. Import itself reads the document locally; analysis sends its extracted text to the connected ChatGPT account. Each run has a two-minute timeout, supports cancellation and rejects incomplete output. There is no automatic retry or paid-key fallback.
+In Settings, connect ChatGPT and choose a main model from the list of your account (see [AI models](#ai-models) for the parts). Import a DOCX CV (up to 5 MB), then choose Analyze with AI. Import itself reads the document locally; analysis sends its extracted text to the connected ChatGPT account. Each run has a two-minute timeout (five minutes with the thinking level High), supports cancellation and rejects incomplete output. There is no automatic retry or paid-key fallback.
 
 The resulting profile is a draft. Each fact shows its CV quote; unmatched quotes are flagged. Edit, confirm or exclude facts before accepting the profile. Accepted versions are saved separately and are never overwritten by draft edits. Review questions can be answered or dismissed; answers are stored as facts the user confirmed. Search tracks can be approved, edited, paused or removed; approved and active tracks decide what the job search looks for. Another person's installation starts empty and uses their own files and account.
 
@@ -33,7 +33,7 @@ A search needs an accepted profile and at least one approved search track. It ru
 2. **Filter** by track, place and age, without AI. The age limit counts for job sites; a company’s own page lists only open jobs, so those stay as long as the page shows them. The same job from several sources is stored once. Your stage, notes and next step are never overwritten. A job that is posted again after you closed it appears as a new one.
 3. **Scout** for more companies and posts with ChatGPT web search, at most once per day (Berlin time), unless you switch it off in Settings. The search uses your search tracks, field of study, skills and languages. Results are suggestions to follow or dismiss.
 4. **Check** the most relevant postings of your active tracks against your accepted facts, up to the daily limit. Every requirement keeps its quote from the posting; the score is calculated by code.
-5. **Write** a CV version and a cover letter for the best new matches, up to the daily limit, or for any job on request. A second request checks the text against your facts.
+5. **Write** a CV version and a cover letter for the best new matches, up to the daily limit, or for any job on request. A second request, which can go to another model, checks the text against your facts.
 
 Without ChatGPT, steps 1 and 2 still run. When your plan's limit is reached, the AI steps stop, use nothing of the daily limits and continue in a later search. With “automatic” switched on, Karva searches every hour while it is open and catches up once after the computer slept; without a network it tries again after 2, 5 and 15 minutes. A profile you accept during a search is used from the next step on. An automatic search stops by itself for an update, a CV import, an analysis or signing out; a search you started has to finish or be cancelled first.
 
@@ -42,6 +42,26 @@ Drafts must be approved before they can be downloaded as DOCX. An approved versi
 LinkedIn and Bundesagentur für Arbeit are never read automatically. Open their search links yourself and paste a posting that interests you. Text you paste for a job Karva already knows replaces the old text, and the job is checked again. Karva does not open the address you paste.
 
 Adzuna is optional. Set `JOB_AGENT_ADZUNA_APP_ID` and `JOB_AGENT_ADZUNA_APP_KEY` in the environment that starts Karva; the keys are not stored by Karva.
+
+## AI models
+
+Each part of Karva that asks ChatGPT can have its own model and thinking level. Settings → AI models shows one row per part:
+
+| Part | What it does | Recommended |
+|---|---|---|
+| CV reader | Reads your CV and finds the facts | GPT-6.2 Sol, High |
+| Job check | Compares a job with your profile | GPT-6.1 Terra, Medium |
+| Scout | Looks for companies and posts on the web | GPT-6.1 Terra, Medium |
+| Writer | Writes your CV version and the letter | GPT-6.2 Sol, High |
+| Checker | Reads the texts again and looks for mistakes | GPT-6.1 Terra, High |
+
+- New and existing installations start with the recommended models. Karva looks for them by name in the list of your own account. A part you change keeps your choice; “Use recommended” removes all choices.
+- When a model is not in your account's list, the part uses your main model with automatic thinking. Settings shows this, and a search also says it when you had chosen the missing model yourself.
+- Thinking levels are Automatic (Karva sends no level), Low, Medium and High.
+- When ChatGPT refuses a model or level, Karva names the part and does not try again with other settings. The refused request uses nothing of the daily limits.
+- Settings warns you when the writer and the checker use the same model.
+- Every job check stores the model that made it, and every document version stores the models that wrote and checked it.
+- The list of models is read at most once a day for searches, and again when you open Settings (at most every ten minutes) or after ChatGPT refused a model. The list and your choices are stored in `workspace.sqlite`, not with the credentials.
 
 ## Updates
 

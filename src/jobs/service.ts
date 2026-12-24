@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { setImmediate as breathe } from 'node:timers/promises';
 import { z } from 'zod';
-import { createAsk, safeAiError, type Ask } from '../ai.ts';
+import { createAsk, Refusal, refusal, safeAiError, type Ask } from '../ai.ts';
+import { resolvePart, unavailableNote } from '../ai-parts.ts';
 import { AppError, type Fact, type Profile, type SearchTrack } from '../domain.ts';
 import { cleanValue } from '../facts.ts';
-import { loadCredentials } from '../siwc.ts';
 import type { WorkspaceService } from '../workspace.ts';
 import { fetchBoard, parseBoardUrl } from './boards.ts';
 import { checkDraft } from './claims.ts';
@@ -17,9 +17,9 @@ import { collect } from './sources.ts';
 import { starterCompanies } from './starter-companies.ts';
 import { JobStore } from './store.ts';
 import {
-  draftPatchSchema, languages, promptInputSchema, promptKinds, settingsSchema, stages,
-  type Company, type CvEdit, type Draft, type DraftIssue, type Job, type JobDetail, type JobEvent, type JobSettings, type JobsSnapshot, type JobSummary, type Language,
-  type Lead, type PipelineStep, type Posting, type PromptKind, type SearchRun, type Stage, type WritingPrompt,
+  aiParts, draftPatchSchema, languages, promptInputSchema, promptKinds, settingsSchema, stages,
+  type AiPart, type Company, type CvEdit, type Draft, type DraftIssue, type Job, type JobDetail, type JobEvent, type JobSettings, type JobsSnapshot, type JobSummary, type Language,
+  type Lead, type PipelineStep, type Posting, type PromptKind, type SearchRun, type Stage, type Thinking, type WritingPrompt,
 } from './types.ts';
 import { writeDraft } from './writer.ts';
 
@@ -80,13 +80,14 @@ export function senderDetails(facts: Fact[]) {
   return { name, contact: [...new Set(contact.map(entry => entry.value))] };
 }
 
-type Ai = { ask: Ask; model: string };
+/** One way to ask ChatGPT for every part, and what the user should know about the models. */
+type Ai = Record<AiPart, { ask: Ask; model: string }> & { notes: string[] };
 type Scope = { profile: Profile; facts: Fact[]; key: string; tracks: SearchTrack[] };
 type Attempt = <T>(work: () => Promise<T>) => Promise<{ value: T } | { error: unknown }>;
 /** The AI part of one search: it ends when ChatGPT stops answering, and follows a profile or track the user changes meanwhile. */
-type AiPart = { run: SearchRun; ai: Ai; settings: JobSettings; signal: AbortSignal; attempt: Attempt; stopped: () => boolean; note: (text: string) => void; scope: () => Scope | undefined };
+type AiWork = { run: SearchRun; ai: Ai; settings: JobSettings; signal: AbortSignal; attempt: Attempt; stopped: () => boolean; note: (text: string) => void; scope: () => Scope | undefined };
 type ActiveRun = { state: SearchRun; controller: AbortController; done: Promise<void> };
-export type JobServiceOptions = { ask?: (model: string) => Ask; fetch?: typeof fetch; now?: () => Date; adzuna?: { appId: string; appKey: string } };
+export type JobServiceOptions = { ask?: (model: string, thinking: Thinking) => Ask; fetch?: typeof fetch; now?: () => Date; adzuna?: { appId: string; appKey: string } };
 
 /** Finds, checks and prepares jobs. One search runs at a time; work the user asks for on a single job runs beside it, one after another. */
 export class JobService {
@@ -134,15 +135,26 @@ export class JobService {
     return { profile, facts, key: profileKey(facts), tracks };
   }
   private async connect(): Promise<Ai | undefined> {
-    const credentials = await loadCredentials(this.workspace.dir);
-    if (!credentials?.model) return undefined;
-    const ask = (this.options.ask ?? (model => createAsk(model, this.workspace.store)))(credentials.model);
-    return { model: credentials.model, ask: options => bounded(options.signal, options.webSearch ? 4 * minute : 3 * minute, async signal => {
-      // An answer asked for before ChatGPT stopped says nothing about now.
-      const stopped = this.lastRun()?.aiStopped, answer = await ask({ ...options, signal });
-      if (stopped) this.forgetStop();
-      return answer;
-    }) };
+    const { models, store } = this.workspace, setup = await models.current();
+    if (!setup) return undefined;
+    const notes = setup.catalog ? [] : ['Karva could not read the list of ChatGPT models, so it used your main model for everything.'];
+    const parts = aiParts.map(name => {
+      const used = resolvePart(name, setup), ask = (this.options.ask ?? ((model, thinking) => createAsk(model, store, thinking)))(used.model, used.thinking);
+      const missing = setup.catalog && name !== 'cv' && unavailableNote(name, used);
+      if (missing) notes.push(missing);
+      const bound: Ask = options => bounded(options.signal, used.thinking === 'high' ? 5 * minute : options.webSearch ? 4 * minute : 3 * minute, async signal => {
+        // An answer asked for before ChatGPT stopped says nothing about now.
+        const stopped = this.lastRun()?.aiStopped, answer = await ask({ ...options, signal }).catch(error => {
+          const refused = refusal(error, name, used);
+          if (refused) models.expire();
+          throw refused ?? error;
+        });
+        if (stopped) this.forgetStop();
+        return answer;
+      });
+      return [name, { model: used.model, ask: bound }] as const;
+    });
+    return { ...Object.fromEntries(parts) as Record<AiPart, Ai[AiPart]>, notes };
   }
   private lastRun() { return this.active?.state ?? this.store.lastRun(); }
   /** ChatGPT works again, so the last search must not go on telling the user to reconnect or to wait. */
@@ -238,6 +250,7 @@ export class JobService {
     const now = this.scope();
     await this.keep(run, postings, typeof now === 'string' ? start : now, settings, signal);
     if (!ai) { note('ChatGPT is not connected, so Karva did not check the jobs against your profile. Connect it in Settings.'); return; }
+    for (const text of ai.notes) note(text);
 
     let stopped = false;
     /** One request to ChatGPT. A failure never fails the search; a reached limit or refused sign-in ends its AI part. */
@@ -253,17 +266,17 @@ export class JobService {
       }
     };
     const scope = () => { const current = this.scope(); if (typeof current !== 'string') return current; note(current); return undefined; };
-    const part: AiPart = { run, ai, settings, signal, attempt, stopped: () => stopped, note, scope };
+    const part: AiWork = { run, ai, settings, signal, attempt, stopped: () => stopped, note, scope };
     const usage = this.store.usage(berlinDay(this.now())), ready = scope();
     if (ready && settings.scoutDaily && (!usage.scouted || usage.scoutFailed && run.trigger === 'user')) {
       step('scout');
       const mark = (scouted: boolean, scoutFailed?: boolean) => this.store.saveUsage({ ...this.store.usage(berlinDay(this.now())), scouted, scoutFailed });
       mark(true);
       try {
-        const result = await attempt(() => runScout(ai.ask, { facts: ready.facts, tracks: ready.tracks, companies: this.store.companies.all(), leads: this.store.leads.all(), signal, fetch: this.options.fetch, now: this.now() }));
+        const result = await attempt(() => runScout(ai.scout.ask, { facts: ready.facts, tracks: ready.tracks, companies: this.store.companies.all(), leads: this.store.leads.all(), signal, fetch: this.options.fetch, now: this.now() }));
         if ('value' in result) run.leads = this.addLeads(result.value);
         // Without an answer nothing was used. Another failure is tried again only when the user asks, not every hour.
-        else mark(!stopped, !stopped);
+        else { const used = !stopped && !(result.error instanceof Refusal); mark(used, used); }
       } catch (error) { mark(false); throw error; }
     }
     if (!stopped) { step('match'); await this.matchBatch(part); }
@@ -374,7 +387,7 @@ export class JobService {
   }
   /** The next search checks this job, for the first time or again because the profile changed. */
   private due(job: Job, scope: Scope) { return job.match?.profileKey !== scope.key && this.wanted(job, scope) && (job.stage !== 'new' || this.online(job)); }
-  private async matchBatch({ run, ai, settings, signal, attempt, stopped, note, scope: current }: AiPart) {
+  private async matchBatch({ run, ai, settings, signal, attempt, stopped, note, scope: current }: AiWork) {
     const tried = new Set<string>();
     const waiting = (scope: Scope) => this.store.jobs().filter(job => this.due(job, scope) && !tried.has(job.id) && !this.working.has(job.id))
       // Failed ones go last, so one unreadable posting cannot use up every day's limit.
@@ -388,7 +401,7 @@ export class JobService {
       for (const id of ids) { tried.add(id); this.working.set(id, 'matching'); }
       this.spend('matches', ids.length);
       try {
-        const result = await attempt(() => matchJobs(ai.ask, { facts, jobs: group, tracks, model: ai.model, signal, now: this.now() }));
+        const result = await attempt(() => matchJobs(ai.match.ask, { facts, jobs: group, tracks, model: ai.match.model, signal, now: this.now() }));
         signal.throwIfAborted();
         scope = current();
         if ('value' in result) {
@@ -397,14 +410,19 @@ export class JobService {
           if (scope && scope.key !== key) for (const id of ids) tried.delete(id); else run.matched += saved;
           this.store.saveRun(run);
         } else if (stopped()) this.spend('matches', -ids.length);
-        else { failures++; for (const id of ids) this.change(id, () => ({ matchError: aiProblem(result.error) })); }
+        else {
+          const refused = result.error instanceof Refusal;
+          if (refused) this.spend('matches', -ids.length);
+          failures += refused ? 2 : 1;
+          for (const id of ids) this.change(id, () => ({ matchError: aiProblem(result.error) }));
+        }
       } finally { for (const id of ids) this.working.delete(id); }
     }
     const rest = scope ? waiting(scope).length : 0;
     if (rest && !stopped() && failures < 2) note(settings.matchesPerDay ? `Today’s limit of ${settings.matchesPerDay} checks is used. ${rest} more ${rest === 1 ? 'job is' : 'jobs are'} waiting for tomorrow.` : 'Job checks are switched off in Settings.');
   }
 
-  private async writeBest({ run, ai, settings, signal, attempt, stopped, scope: current }: AiPart) {
+  private async writeBest({ run, ai, settings, signal, attempt, stopped, note, scope: current }: AiWork) {
     while (settings.draftsPerDay && this.left('drafts') > 0 && !stopped()) {
       signal.throwIfAborted();
       const scope = current(), drafts = this.store.currentDrafts();
@@ -416,8 +434,9 @@ export class JobService {
       this.spend('drafts', 1);
       try {
         const result = await attempt(() => this.write(ai, job, {}, signal));
-        if ('value' in result) { run.drafted++; this.store.saveRun(run); this.change(job.id, () => ({}), 'Karva wrote a CV and cover letter for you to check.'); }
+        if ('value' in result) { if (result.value.uncheckedReason) note(result.value.uncheckedReason); run.drafted++; this.store.saveRun(run); this.change(job.id, () => ({}), 'Karva wrote a CV and cover letter for you to check.'); }
         else if (stopped()) this.spend('drafts', -1);
+        else if (result.error instanceof Refusal) { this.spend('drafts', -1); return; }
         else { this.unwritable.add(job.id); this.change(job.id, () => ({}), `The documents could not be written. ${aiProblem(result.error)}`); }
       } finally { this.working.delete(job.id); }
     }
@@ -429,11 +448,11 @@ export class JobService {
     const facts = this.facts();
     const prompts = { cv: this.prompt('cv', choice.cvPromptId), letter: this.prompt('letter', choice.letterPromptId) };
     const language: Language = choice.language ?? (job.match?.postingLanguage === 'German' ? 'German' : 'English');
-    const written = await writeDraft(ai.ask, { facts, paragraphs: await cvParagraphs(original), job, prompts, language, signal });
+    const written = await writeDraft(ai.write.ask, { checker: ai.check.ask, facts, paragraphs: await cvParagraphs(original), job, prompts, language, signal });
     signal.throwIfAborted();
     const at = this.stamp();
     return this.store.saveDraft({
-      ...written, id: randomUUID(), jobId: job.id, revision: 0, createdAt: at, updatedAt: at, language, model: ai.model, documentId: profile.documentId, profileKey: profileKey(facts),
+      ...written, id: randomUUID(), jobId: job.id, revision: 0, createdAt: at, updatedAt: at, language, model: ai.write.model, ...(written.uncheckedByAi ? {} : { checkerModel: ai.check.model }), documentId: profile.documentId, profileKey: profileKey(facts),
       prompts: { cv: { id: prompts.cv.id, name: prompts.cv.name }, letter: { id: prompts.letter.id, name: prompts.letter.name } },
     });
   }
@@ -456,7 +475,7 @@ export class JobService {
       let spent = 0;
       try { closed.throwIfAborted(); this.spend(limit, spent = 1); await work(ai, closed); }
       catch (error) {
-        if (closed.aborted || turnedAway(error)) this.spend(limit, -spent);
+        if (closed.aborted || turnedAway(error) || error instanceof Refusal) this.spend(limit, -spent);
         if (closed.aborted) this.change(id, () => ({}), `${kind === 'matching' ? 'The check' : 'Writing'} stopped because Karva was closed. Start it again.`);
         else failed(aiProblem(error));
       }
@@ -465,7 +484,7 @@ export class JobService {
   requestMatch(id: string) {
     return this.enqueue(id, 'matching', () => {}, async (ai, signal) => {
       const tracks = this.workspace.database.draft()?.tracks.filter(track => track.enabled && track.approved) ?? [];
-      this.saveMatches([id], await matchJobs(ai.ask, { facts: this.facts(), jobs: [this.requireJob(id)], tracks, model: ai.model, signal, now: this.now() }));
+      this.saveMatches([id], await matchJobs(ai.match.ask, { facts: this.facts(), jobs: [this.requireJob(id)], tracks, model: ai.match.model, signal, now: this.now() }));
     }, message => { this.change(id, () => ({ matchError: message })); });
   }
   requestDraft(id: string, input: unknown) {

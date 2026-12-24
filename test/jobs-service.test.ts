@@ -27,10 +27,12 @@ type Reply = (options: AskOptions<any>) => unknown;
 const requirement = (quote: string, factIds: string[]) => ({ requirement: quote, quote, importance: 'must', status: 'met', factIds, note: 'Shown in the profile.' });
 
 /** A workspace of an invented student, a fake job site and a fake ChatGPT that answers by the shape that is asked for. */
-async function setup(t: TestContext, options: { connected?: boolean; accepted?: boolean; reply?: Reply; jobs?: object[]; automatic?: boolean } = {}) {
+async function setup(t: TestContext, options: { connected?: boolean; accepted?: boolean; reply?: Reply; jobs?: object[]; automatic?: boolean; models?: string[] } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'karva-jobs-test-'));
   if (options.connected !== false) await writeJson('credentials.json', { issuer, subject: 'jobs-test', client_id: 'test-client', ext_agent_host_id: 'urn:uuid:test', id_token: 'test-only', access_token: 'test-only', refresh_token: 'test-only', token_type: 'Bearer', scopes: ['chatgpt.tokens.use.direct'], expires_at: Date.now() + 3_600_000, model: 'test-model' }, dir);
-  const workspace = new WorkspaceService(dir);
+  const catalog = async () => { lists.count++; if (!lists.names) throw new Error('offline'); return lists.names.map(name => ({ slug: name.toLowerCase().replaceAll(' ', '-'), display_name: name, visibility: 'list' })); };
+  const lists: { count: number; names?: string[] } = { count: 0, names: options.models ?? ['Test Model'] }, used: string[] = [];
+  const workspace = new WorkspaceService(dir, undefined, catalog);
   const buffer = await readFile(new URL('./fixtures/sample-cv.docx', import.meta.url));
   const document = await readCv(buffer, 'sample.docx');
   workspace.database.addDocument(document, buffer);
@@ -63,12 +65,13 @@ async function setup(t: TestContext, options: { connected?: boolean; accepted?: 
     if (url.includes('greenhouse.io') && url.includes('beispielwerk')) return Response.json({ jobs: [], name: 'Beispielwerk' });
     return new Response('', { status: 404 });
   }) as typeof fetch;
-  const make = (service: WorkspaceService) => new JobService(service, { ask: () => ask, fetch: transport, now: () => new Date(clock.now) });
+  // Remembers which model and thinking level every request really went to.
+  const make = (service: WorkspaceService) => new JobService(service, { ask: (model, thinking) => (request => { used.push(`${request.webSearch ? 'scout' : request.system.includes('You check an adapted CV') ? 'check' : request.system.includes('You adapt one applicant') ? 'write' : 'match'} ${model} ${thinking}`); return ask(request); }) as Ask, fetch: transport, now: () => new Date(clock.now) });
   const jobs = make(workspace);
   jobs.updateSettings({ automatic: !!options.automatic, sources: { companies: false, himalayas: false, adzuna: false } });
   t.after(async () => { await jobs.close(); await workspace.close().catch(() => {}); await rm(dir, { recursive: true, force: true }); });
   const search = async (trigger?: 'user' | 'schedule') => { await jobs.startSearch(trigger); await jobs.settled(); return jobs.snapshot(); };
-  return { dir, workspace, jobs, make, clock, site, asked, search, skills, profile };
+  return { dir, workspace, jobs, make, clock, site, asked, search, skills, profile, lists, used, catalog };
 }
 /** Waits until the fake ChatGPT was reached. */
 const until = async (ready: () => boolean) => { for (let attempt = 0; !ready(); attempt++) { if (attempt > 500) throw new Error('This never happened.'); await new Promise(done => setTimeout(done, 5)); } };
@@ -276,7 +279,7 @@ test('saved work survives a restart, an interrupted search is marked and old unt
   await jobs.close(); await workspace.close();
   // An older Karva only knows the workspace database and must still open the file.
   new WorkspaceDatabase(dir).close();
-  const reopened = new WorkspaceService(dir), again = make(reopened);
+  const reopened = new WorkspaceService(dir, undefined, async () => [{ slug: 'test-model', display_name: 'Test Model', visibility: 'list' }]), again = make(reopened);
   try {
     const snapshot = again.snapshot();
     assert.deepEqual([snapshot.jobs.map(job => job.id), snapshot.run?.status], [[kept.id], 'failed']);
@@ -673,4 +676,49 @@ test('a stop of ChatGPT is forgotten after the next answer, a new sign-in or a C
   const read = (createdAt: string) => workspace.database.saveRun({ id: randomUUID(), documentId: workspace.database.document()!.id, status: 'completed', stage: 'ready', model: 'test-model', createdAt, events: [] });
   read('2020-01-01T00:00:00.000Z'); assert.equal(shown(), 2);
   read('2099-01-01T00:00:00.000Z'); assert.equal(shown(), 0);
+});
+const team = ['Test Model', 'GPT-6.2 Sol', 'GPT-6.1 Terra'];
+test('every part uses its own model and level, the documents name writer and checker, and the list is read once', async t => {
+  const { jobs, search, used, lists, clock, site, workspace } = await setup(t, { models: team });
+  const { id } = (await search()).jobs[0];
+  assert.deepEqual([...new Set(used)], ['scout gpt-6.1-terra medium', 'match gpt-6.1-terra medium', 'write gpt-6.2-sol high', 'check gpt-6.1-terra high']);
+  const { job, draft } = jobs.detail(id);
+  assert.deepEqual([job.match?.model, draft?.model, draft?.checkerModel], ['gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.1-terra']);
+  assert.deepEqual(jobs.snapshot().run?.notes, []);
+  await workspace.models.save({ choices: { write: { model: '', thinking: 'low' }, check: { model: 'gpt-6.2-sol', thinking: 'auto' } } });
+  site.jobs.push(posting('two', 'Werkstudent Data Engineering', { location: 'Hamburg' })); clock.now = new Date(clock.now.getTime() + 3_600_000); used.length = 0;
+  const second = (await search()).jobs[1];
+  assert.deepEqual([...new Set(used)], ['match gpt-6.1-terra medium', 'write test-model low', 'check gpt-6.2-sol auto']);
+  assert.deepEqual([jobs.detail(second.id).draft?.model, jobs.detail(second.id).draft?.checkerModel], ['test-model', 'gpt-6.2-sol']);
+  assert.equal(lists.count, 1);
+});
+test('a model that is gone or an unreadable list means the main model, and the search says so', async t => {
+  const { search, used, lists, workspace } = await setup(t, { models: team });
+  await workspace.models.save({ choices: { match: { model: 'gpt-6.2-sol', thinking: 'high' } } });
+  lists.names = ['Test Model', 'GPT-6.1 Terra']; workspace.models.expire();
+  const gone = await search();
+  assert.deepEqual([...new Set(used)], ['scout gpt-6.1-terra medium', 'match test-model auto', 'write test-model auto', 'check gpt-6.1-terra high']);
+  assert.deepEqual(gone.run?.notes, ['gpt-6.2-sol is not available to your ChatGPT account now, so “Job check” used your main model. You can choose another one in Settings.']);
+  lists.names = undefined; workspace.models.forget();
+  assert.match((await search()).run!.notes.join(), /could not read the list of ChatGPT models/);
+});
+test('a refused thinking level names the part, uses nothing of the day and leaves the other parts alone', async t => {
+  let refused: string[] = ['match'];
+  const { jobs, search, asked, used } = await setup(t, { models: team, reply: request => { if (refused.includes(kindOf(request)!)) throw new Error('ChatGPT inference failed (HTTP 400). secret body'); }, jobs: Array.from({ length: 6 }, (_, index) => posting(`job-${index}`, `Working Student Data Engineering ${index}`, { company_name: `Muster ${index} GmbH` })) });
+  const first = await search();
+  assert.deepEqual([asked, first.usedToday, first.run?.status, first.run?.aiStopped], [['scout', 'match'], { matches: 0, drafts: 0 }, 'completed', undefined]);
+  assert.deepEqual(first.run?.notes, ['ChatGPT refused the request for “Job check” (HTTP 400). GPT-6.1 Terra may not support the thinking level “Medium”. Choose “Automatic” or another model in Settings under “AI models”.']);
+  assert.equal(first.jobs.filter(job => job.matchError?.includes('“Job check”')).length, 4);
+  refused = ['write']; asked.length = 0;
+  const second = await search();
+  assert.deepEqual([asked.filter(kind => kind === 'write').length, second.run?.matched, second.usedToday], [1, 6, { matches: 6, drafts: 0 }]);
+  assert.match(second.run!.notes.join(), /“Writer” \(HTTP 400\)/);
+  // The next search tries the same job again, because nothing was wrong with it.
+  refused = ['check']; jobs.updateSettings({ draftsPerDay: 1 });
+  const third = await search(), { draft } = jobs.detail(third.jobs.find(job => job.draft)!.id);
+  assert.deepEqual([third.run?.drafted, draft?.uncheckedByAi, draft?.checkerModel, draft?.model], [1, true, undefined, 'gpt-6.2-sol']);
+  assert.match(draft!.uncheckedReason!, /“Checker” \(HTTP 400\)\. GPT-6\.1 Terra may not support the thinking level “High”/);
+  assert.match(third.run!.notes.join(), /“Checker”/);
+  assert.doesNotMatch(JSON.stringify([third, draft]), /secret body/);
+  assert.equal(new Set(used.filter(entry => entry.startsWith('match'))).size, 1);
 });

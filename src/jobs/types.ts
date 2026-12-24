@@ -66,6 +66,21 @@ export type JobSummary = Omit<Job, 'description' | 'match' | 'history'> & {
   match?: Pick<Match, 'score' | 'verdict' | 'summary'> & { stale: boolean; recheck?: boolean; gaps: number }; draft?: { id: string; approved: boolean; issues: number };
 };
 
+/** The parts of Karva that ask ChatGPT. Each has its own model and thinking level. */
+export const aiParts = ['cv', 'match', 'scout', 'write', 'check'] as const;
+export type AiPart = typeof aiParts[number];
+export const thinkingLevels = ['auto', 'low', 'medium', 'high'] as const;
+export type Thinking = typeof thinkingLevels[number];
+/** An empty model means the main model. */
+const aiChoiceSchema = z.object({ model: z.string().max(120), thinking: z.enum(thinkingLevels) });
+export type AiChoice = z.infer<typeof aiChoiceSchema>;
+/** What the user chose. A part without an entry follows the recommendation. */
+export const aiChoicesSchema = z.partialRecord(z.enum(aiParts), aiChoiceSchema);
+export type AiChoices = z.infer<typeof aiChoicesSchema>;
+export type CatalogModel = { slug: string; name: string };
+/** problem: why the list of models could not be read just now. */
+export type AiModelsView = { choices: AiChoices; catalog: CatalogModel[]; problem?: string };
+
 export const languages = ['English', 'German'] as const;
 export type Language = typeof languages[number];
 export const promptKinds = ['cv', 'letter'] as const;
@@ -100,7 +115,11 @@ export type Draft = {
   prompts: Record<PromptKind, { id: string; name: string }>;
   cvEdits: CvEdit[]; letter: WriterOutput['letter']; missing: string[]; issues: DraftIssue[];
   /** The checker did not finish, so only the code checks ran. */
-  uncheckedByAi?: boolean; approvedAt?: string; submittedAt?: string;
+  uncheckedByAi?: boolean;
+  /** Why the checker did not finish, when the user can do something about it. */
+  uncheckedReason?: string;
+  /** The model that checked this text; `model` is the one that wrote it. */
+  checkerModel?: string; approvedAt?: string; submittedAt?: string;
   /** Name and contact lines copied at approval, so an approved letter never changes. */
   sender?: { name: string; contact: string[] };
 };

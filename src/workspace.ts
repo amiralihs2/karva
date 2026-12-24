@@ -8,7 +8,11 @@ import { AppError, type AnalysisRun, type Extraction, type Workspace, trackSchem
 import { readCv, suppliedCv, suppliedCvPreview, confirmedEducation } from './documents.ts';
 import { findEvidence } from './evidence.ts';
 import { buildProfile, extractProfile } from './profile.ts';
+import { refusal } from './ai.ts';
+import { resolvePart, unavailableNote } from './ai-parts.ts';
+import { AiModels } from './models.ts';
 import { CredentialStore, loadCredentials } from './siwc.ts';
+import { listModels } from './transport.ts';
 
 const changesSchema = z.object({
   id: z.string().uuid(), revision: z.number().int().nonnegative(),
@@ -23,13 +27,15 @@ export class WorkspaceService {
   readonly database: WorkspaceDatabase;
   private active?: { run: AnalysisRun; controller: AbortController; done: Promise<void> };
   readonly store: CredentialStore;
+  readonly models: AiModels;
   /** Completed sign-ins since start; lets the interface tell a new sign-in from a routine token refresh. */
   signIns = 0;
   /** Set by the job search: stops a scheduled search, or explains why work the user started has to finish first. */
   makeRoom?: () => Promise<void>;
-  constructor(readonly dir: string, private analyze = extractProfile) {
+  constructor(readonly dir: string, private analyze = extractProfile, list: typeof listModels = listModels) {
     this.database = new WorkspaceDatabase(dir);
     this.store = new CredentialStore(dir);
+    this.models = new AiModels(dir, this.database, () => list(this.store));
   }
   async snapshot(): Promise<Workspace> {
     const credentials = await loadCredentials(this.dir);
@@ -63,21 +69,22 @@ export class WorkspaceService {
     if (this.active) throw new AppError(409, 'An analysis is already running.');
     const document = this.database.document();
     if (!document) throw new AppError(400, 'Import your CV first.');
-    const credentials = await loadCredentials(this.dir);
-    if (!credentials?.model) throw new AppError(400, 'Connect ChatGPT and choose a model in Settings first.');
+    const setup = await this.models.current();
+    if (!setup) throw new AppError(400, 'Connect ChatGPT and choose a model in Settings first.');
+    const ai = resolvePart('cv', setup), note = unavailableNote('cv', ai), limit = ai.thinking === 'high' ? 300_000 : 120_000;
     // Last, so that nothing else can start between this and marking the analysis as running.
     await this.makeRoom?.();
     if (this.active) throw new AppError(409, 'An analysis is already running.');
     const run: AnalysisRun = {
-      id: randomUUID(), documentId: document.id, status: 'running', stage: 'reading', model: credentials.model,
-      createdAt: new Date().toISOString(), events: [{ at: new Date().toISOString(), message: 'CV text read locally. Original document kept unchanged.' }],
+      id: randomUUID(), documentId: document.id, status: 'running', stage: 'reading', model: ai.model,
+      createdAt: new Date().toISOString(), events: [{ at: new Date().toISOString(), message: 'CV text read locally. Original document kept unchanged.' }, ...(note ? [{ at: new Date().toISOString(), message: note }] : [])],
     };
     const controller = new AbortController();
     const active = { run, controller, done: Promise.resolve() };
     this.active = active;
     this.database.saveRun(run);
     active.done = (async () => {
-      const timeout = setTimeout(() => controller.abort(new Error('Analysis timed out. Try again.')), 120_000);
+      const timeout = setTimeout(() => controller.abort(new Error('Analysis timed out. Try again.')), limit);
       const activity = (stage: AnalysisRun['stage'], message: string) => {
         run.stage = stage; run.events.push({ at: new Date().toISOString(), message }); this.database.saveRun(run);
       };
@@ -85,7 +92,7 @@ export class WorkspaceService {
         const confirmation = await confirmedEducation(document, this.dir);
         activity('analyzing', 'ChatGPT is mapping experience and suggesting search tracks.');
         let received = false;
-        const extraction: Extraction = await this.analyze({ document, model: credentials.model!, store: this.store, signal: controller.signal, confirmation,
+        const extraction: Extraction = await this.analyze({ document, model: ai.model, thinking: ai.thinking, store: this.store, signal: controller.signal, confirmation,
           onActivity: () => { if (!received) { received = true; activity('analyzing', 'Receiving structured profile suggestions from ChatGPT.'); } },
         });
         controller.signal.throwIfAborted();
@@ -98,8 +105,10 @@ export class WorkspaceService {
       } catch (error) {
         run.status = controller.signal.aborted ? 'cancelled' : 'failed';
         // Provider diagnostics can contain request data; never return or log raw errors.
-        const message = error instanceof Error ? error.message : '';
+        const message = error instanceof Error ? error.message : '', refused = controller.signal.aborted ? undefined : refusal(error, 'cv', ai);
+        if (refused) this.models.expire();
         run.error = controller.signal.aborted ? (controller.signal.reason?.message === 'Analysis timed out. Try again.' ? 'Analysis timed out. Try again.' : 'Analysis cancelled. Your previous profile was kept.')
+          : refused ? refused.message
           : /HTTP \d{3}/.test(message) ? `ChatGPT could not finish this request (${message.match(/HTTP \d{3}/)![0]}). Check your connection and plan usage, then retry.`
           : 'Analysis could not produce a complete, valid profile. Your previous draft was kept. Please try again.';
         run.events.push({ at: new Date().toISOString(), message: run.error }); this.database.saveRun(run);
@@ -116,6 +125,8 @@ export class WorkspaceService {
         if (error.code !== 'ENOENT') throw error;
       });
     }, this.dir);
+    // The next account may have other models.
+    this.models.forget();
   }
   get analysing() { return !!this.active; }
   cancelAnalysis() { this.active?.controller.abort(); }

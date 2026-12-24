@@ -10,7 +10,6 @@ import { JobService } from './jobs/service.ts';
 import type { Updater } from './update.ts';
 import { WorkspaceService } from './workspace.ts';
 import { authorizationUrl, callbackCode, completeAuthorization, hostId, loadCredentials, newAttempt, type AuthorizationAttempt } from './siwc.ts';
-import { listModels } from './transport.ts';
 import { withCredentialLock, writeJson } from './storage.ts';
 
 const noUpdates: UpdateStatus = { state: 'blocked', changes: [], message: 'Karva installs updates when you open it from the Mac app or with “npm start”. If this is the Mac app, rebuild it once with “npm run mac:app”.' };
@@ -104,7 +103,7 @@ export async function createWorkspaceApp(options: { dir: string; port?: number; 
         catch { if (secureEqual(url.searchParams.get('state') ?? '', auth.attempt.state)) auth.consumed = true; authResult(response, false); return; }
         auth.consumed = true;
         authorizationCompleting = true;
-        try { await completeAuthorization(url, auth.attempt, dir); service.signIns++; }
+        try { await completeAuthorization(url, auth.attempt, dir); service.signIns++; service.models.expire(); }
         catch { authResult(response, false); return; }
         finally { authorizationCompleting = false; }
         response.setHeader('set-cookie', `job_workspace=${sessionSecret}; HttpOnly; SameSite=Strict; Path=/`);
@@ -171,11 +170,11 @@ export async function createWorkspaceApp(options: { dir: string; port?: number; 
         auth = { attempt: newAttempt(`${origin}/auth/callback`, await hostId(dir), previous), startPath: `/auth/start/${randomBytes(24).toString('base64url')}`, expires: Date.now() + 300_000, started: false, consumed: false };
         reply(response, 200, { url: auth.startPath }); return;
       }
-      if (url.pathname === '/api/models' && request.method === 'GET') { reply(response, 200, await listModels(service.store)); return; }
+      if (url.pathname === '/api/ai-models' && request.method === 'GET') { reply(response, 200, await service.models.view()); return; }
+      if (url.pathname === '/api/ai-models' && request.method === 'PUT') { reply(response, 200, await service.models.save(await jsonBody(request))); return; }
       if (url.pathname === '/api/model' && request.method === 'POST') {
         const body = z.object({ model: z.string().min(1).max(120) }).parse(await jsonBody(request));
-        const models = await listModels(service.store);
-        if (!models.some(model => model.slug === body.model)) throw new AppError(400, 'Choose a model available to your account.');
+        await service.models.requireAvailable([body.model]);
         await withCredentialLock(async () => {
           const credentials = await loadCredentials(dir); if (!credentials) throw new AppError(400, 'Connect ChatGPT first.');
           await writeJson('credentials.json', { ...credentials, model: body.model }, dir);

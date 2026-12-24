@@ -31,6 +31,7 @@ export async function fakeConnection(dir: string) {
     scopes: ['chatgpt.tokens.use.direct'], expires_at: Date.now() + 3_600_000, model: 'test-model',
   }, dir);
 }
+const models = async () => [{ slug: 'test-model', display_name: 'Test Model', visibility: 'list' }];
 test('DOCX import reads the actual text and rejects invalid or oversized uploads', async () => {
   const buffer = await readFile(fixturePath);
   const document = await readCv(buffer, 'sample-cv.docx');
@@ -117,7 +118,7 @@ test('accepted versions remain immutable and stale or incomplete reviews cannot 
 test('failed or cancelled analysis never saves a partial result or replaces an existing draft', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'job-run-test-'));
   await fakeConnection(dir);
-  const service = new WorkspaceService(dir, async () => { throw new Error('private provider diagnostic containing CV data'); });
+  const service = new WorkspaceService(dir, async () => { throw new Error('private provider diagnostic containing CV data'); }, models);
   try {
     const document = await service.importCv(await readFile(fixturePath), 'sample.docx');
     const previous = buildProfile(extracted, document); service.database.saveDraft(previous);
@@ -133,7 +134,7 @@ test('analysis rejects overlap; cancellation and restart preserve honest run sta
   const service = new WorkspaceService(dir, async ({ signal }) => new Promise((resolve, reject) => {
     if (signal.aborted) { reject(new Error('cancelled')); return; }
     signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
-  }));
+  }), models);
   try {
     const document = await service.importCv(await readFile(fixturePath), 'sample.docx');
     await service.startAnalysis();

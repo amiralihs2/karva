@@ -75,7 +75,7 @@ function Editor({ draft, jobs, lock, stale, onSaved, onApprove, onDirty }: { dra
     <div className="tabs" role="group" aria-label="Documents">{([['letter', 'Cover letter', letterIssues], ['cv', 'CV changes', cvIssues]] as const).map(([id, label, count]) => <button key={id} aria-pressed={tab === id} onClick={() => setTab(id)}>{label}<span>{count ? `${count} to check` : id === 'cv' ? draft.cvEdits.length : ''}</span></button>)}</div>
     <div className="card-body stack editor">
       {stale && !draft.submittedAt ? <Notice tone="warning"><strong>Your profile changed after this was written.</strong> {draft.approvedAt ? 'This approved version stays as it is. Read it again before you send it, or write a new version.' : 'Karva checked the text against your profile again. Read every sentence before you approve.'}</Notice> : null}
-      {draft.uncheckedByAi ? <Notice tone="warning">The second check didn’t finish. Read every sentence yourself before you approve.</Notice> : null}
+      {draft.uncheckedByAi ? <Notice tone="warning">The second check didn’t finish. Read every sentence yourself before you approve.{draft.uncheckedReason ? ` ${draft.uncheckedReason}` : ''}</Notice> : null}
       {issues.elsewhere.length ? <Issues issues={issues.elsewhere} changed={false} /> : null}
       {tab === 'letter' ? <>
         {field('letter:subject', 'Subject', value.subject, saved.subject, subject => set({ subject }))}
@@ -136,6 +136,7 @@ export function Documents({ detail, snapshot, jobs, reload }: { detail: JobDetai
     {draft ? <Editor key={draft.id} draft={draft} jobs={jobs} lock={viewingOlder ? 'This version was not approved.' : writing ? 'Karva is writing a new version.' : ''} stale={!!detail.draftStale && !viewingOlder} onSaved={reload} onApprove={(selected, stale) => { if (stale || selected.issues.length) setConfirming({ draft: selected, stale }); else void approve(selected); }} onDirty={setDirty} />
       : writing ? null : <div className="card-body"><WriteForm detail={detail} snapshot={snapshot} jobs={jobs} first unsaved={false} onStarted={() => setAsked({ before: undefined, ended: false })} /></div>}
     {draft ? <div className="card-foot stack">
+      <p className="helper">Written with {draft.model}{draft.checkerModel ? `, checked with ${draft.checkerModel}` : ''}</p>
       {writing ? null : <details className="source-details"><summary>Write a new version</summary><WriteForm detail={detail} snapshot={snapshot} jobs={jobs} first={false} unsaved={dirty} onStarted={() => { setOlder(undefined); setAsked({ before: latest?.id, ended: false }); }} /></details>}
       {draftVersions.length > 1 ? <details className="source-details"><summary>All versions ({draftVersions.length})</summary>
         {jobs.error('version') ? <Notice tone="error">{jobs.error('version')}</Notice> : null}{dirty ? <p className="helper">Save your changes before you open another version.</p> : null}

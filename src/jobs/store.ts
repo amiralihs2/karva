@@ -24,7 +24,7 @@ const draftSchema: z.ZodType<Draft> = z.object({
   // The writer must return at least two paragraphs, but the user may shorten the letter to one.
   letter: letter.extend({ paragraphs: z.array(letter.shape.paragraphs.element).min(1) }), missing: z.array(z.string()),
   issues: z.array(z.object({ where: z.string(), quote: z.string(), problem: z.string(), by: z.enum(['code', 'checker']) })),
-  uncheckedByAi: z.boolean().optional(), approvedAt: z.string().optional(), submittedAt: z.string().optional(),
+  uncheckedByAi: z.boolean().optional(), uncheckedReason: z.string().optional(), checkerModel: z.string().optional(), approvedAt: z.string().optional(), submittedAt: z.string().optional(),
   sender: z.object({ name: z.string(), contact: z.array(z.string()) }).optional(),
 });
 const companySchema: z.ZodType<Company> = z.object({

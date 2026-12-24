@@ -1,10 +1,10 @@
 import type { Ask } from '../ai.ts';
-import type { Fact } from '../domain.ts';
+import { AppError, type Fact } from '../domain.ts';
 import { checkDraft, unconfirmed } from './claims.ts';
 import { isContact, permitLabel, redactContact, shareableLine, type CvParagraph } from './docx.ts';
 import { checkerOutputSchema, writerOutputSchema, type Draft, type DraftIssue, type Job, type Language, type PromptKind, type WriterOutput, type WritingPrompt } from './types.ts';
 
-export type WrittenDraft = Pick<Draft, 'cvEdits' | 'letter' | 'missing' | 'issues' | 'uncheckedByAi'>;
+export type WrittenDraft = Pick<Draft, 'cvEdits' | 'letter' | 'missing' | 'issues' | 'uncheckedByAi' | 'uncheckedReason'>;
 type Texts = Pick<Draft, 'cvEdits' | 'letter' | 'missing'>;
 
 const maxPosting = 14_000;
@@ -138,9 +138,9 @@ function placeIssues(found: { where: string; quote: string; problem: string }[],
   return placed;
 }
 
-/** Writes both documents, has them checked by code and by a second request, and allows one repair. */
+/** Writes both documents, has them checked by code and by a second request, which may go to another model, and allows one repair. */
 export async function writeDraft(ask: Ask, options: {
-  facts: Fact[]; paragraphs: CvParagraph[]; job: Job; prompts: Record<PromptKind, WritingPrompt>; language: Language; signal: AbortSignal; onStep?: (step: 'writing' | 'checking') => void;
+  checker?: Ask; facts: Fact[]; paragraphs: CvParagraph[]; job: Job; prompts: Record<PromptKind, WritingPrompt>; language: Language; signal: AbortSignal; onStep?: (step: 'writing' | 'checking') => void;
 }): Promise<WrittenDraft> {
   const { job, language, signal, onStep } = options, facts = options.facts.filter(fact => fact.status === 'accepted'), own = ownDetails(facts);
   const known = sendableFacts(facts), sendable = new Set(known.map(fact => fact.id));
@@ -161,15 +161,15 @@ export async function writeDraft(ask: Ask, options: {
     const code = checkDraft({ cvEdits: texts.cvEdits, letter: texts.letter, facts, job });
     const originals = new Map(texts.cvEdits.map(edit => [`cv:${edit.paragraph}`, edit.original]));
     try {
-      const { value } = await ask({
+      const { value } = await (options.checker ?? ask)({
         schema: checkerOutputSchema, system: checkerSystem, signal,
         prompt: JSON.stringify({ language, facts: known, job: posting, texts: [...pieces(texts)].map(([where, text]) => ({ where, text, ...(originals.has(where) ? { originalCvLine: originals.get(where) } : {}) })) }),
       });
       return { ...texts, issues: [...code, ...placeIssues(value.issues, texts, code)] };
-    } catch {
+    } catch (error) {
       // Without the second reader the draft is still useful, but the user must know that nobody else read it.
       signal.throwIfAborted();
-      return { ...texts, issues: code, uncheckedByAi: true };
+      return { ...texts, issues: code, uncheckedByAi: true, ...(error instanceof AppError ? { uncheckedReason: error.message } : {}) };
     }
   };
 
