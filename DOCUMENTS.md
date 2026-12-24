@@ -38,5 +38,6 @@ Private template files, the manifest, user confirmations, exports and QA evidenc
 
 - The PDF comes from the approved DOCX, saved by Word itself, so fonts and page breaks are Word's. Karva then reads the file with the PDF reader of macOS: it must have pages, readable text and every changed text. Otherwise it is not offered.
 - One finished PDF is kept per draft version and document. The one of the submitted version is never deleted or made again while it is there.
-- The CV check compares words, not meaning. Spelling variants such as “PowerBI” and “Power BI” count as the same word; a translation counts as proof but not as present in the CV.
+- The CV check compares words, not meaning. Spelling variants such as “PowerBI” and “Power BI” count as the same word; a translation counts as proof but not as present in the CV, and the check says when the CV names the word in the other language. “Python-Kenntnisse” is compared as “Python”; words such as “very good” or a language level are not left out, because a fact has to prove them.
+- An answer to a profile question proves a skill only when the answer names it, or when it is a plain “yes” to a question about one clear skill. Wishes, plans and questions with several choices prove nothing. In doubt a skill is not proven.
 - A keyword without an accepted fact is shown as not proven. No text may ask the user to add it anyway, and no total score is shown.

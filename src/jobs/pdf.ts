@@ -10,7 +10,7 @@ import type { PromptKind } from './types.ts';
 
 /** Runs one program without a shell and gives back what it printed. A failure carries the text of its error output. */
 export type Run = (command: string, args: string[], options: { timeout: number; signal?: AbortSignal }) => Promise<string>;
-export type PdfOptions = { run?: Run; platform?: string; installed?: () => boolean; /** Milliseconds before a waiting Word is brought to the front. */ patience?: number };
+export type PdfOptions = { run?: Run; platform?: string; installed?: () => boolean; /** Milliseconds before a waiting Word is brought to the front; two and a half times as long when Karva had to start Word. */ patience?: number };
 export type PdfRequest = {
   /** Draft id and revision name exactly one text, because an approved version never changes. */
   id: string; revision: number; kind: PromptKind; docx: Buffer;
@@ -134,11 +134,12 @@ export class PdfMaker {
     const name = `karva-${randomUUID()}`, source = join(this.exchange, `${name}.docx`), target = join(this.exchange, `${name}.pdf`);
     try {
       await writeFile(source, docx, { mode: 0o600, flag: 'wx' });
-      if ((await this.run('/usr/bin/osascript', ['-e', runningScript], { timeout: 10 * second, signal })).trim() === 'false') this.startedWord = true;
+      const cold = (await this.run('/usr/bin/osascript', ['-e', runningScript], { timeout: 10 * second, signal })).trim() === 'false';
+      if (cold) this.startedWord = true;
       this.open.add(`${name}.docx`);
       await this.run('/usr/bin/open', ['-g', '-b', word, source], { timeout: 30 * second, signal });
       // Word asks for access to the folder in its own window, which nobody sees while Word stays in the background.
-      const show = setTimeout(() => { this.run('/usr/bin/open', ['-b', word], { timeout: 10 * second, signal }).catch(() => {}); }, this.options.patience ?? 6 * second);
+      const show = setTimeout(() => { this.run('/usr/bin/open', ['-b', word], { timeout: 10 * second, signal }).catch(() => {}); }, (this.options.patience ?? 6 * second) * (cold ? 2.5 : 1));
       try { await this.run('/usr/bin/osascript', ['-e', saveScript, `${name}.docx`, target], { timeout: 90 * second, signal }); } finally { clearTimeout(show); }
       const content = (await lstat(target)).isFile() ? await readFile(target) : Buffer.alloc(0);
       const { pages, text } = isPdf(content) ? JSON.parse(await this.run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', readScript, target], { timeout: 20 * second, signal })) as { pages: number; text: string } : { pages: 0, text: '' };

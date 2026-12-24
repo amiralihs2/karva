@@ -11,7 +11,7 @@ export function CvCheck({ detail, jobs, working }: { detail: JobDetail; jobs: Jo
   const { job, facts, check, draft } = detail, name = `check:${job.id}`, [asked, setAsked] = useState(false);
   if (!check) return null;
   const checking = working || jobs.busy(name), error = jobs.error(name) || (asked && !checking ? job.matchError : '');
-  const { unproven, worth, onlyIfTrue, found } = keywordGroups(check.keywords), added = found.filter(keyword => keywordChange(keyword)).length;
+  const { unproven, worth, onlyIfTrue, translated, found } = keywordGroups(check.keywords), added = found.filter(keyword => keywordChange(keyword)).length;
   const lang = job.match?.postingLanguage === 'German' ? 'de' : undefined;
   const problems = check.layout.filter(item => !item.ok), fine = check.layout.filter(item => item.ok), pages = check.pdf ? pdfPages(check.pdf) : '';
   // Found by code, a word says nothing about how important it is.
@@ -28,6 +28,7 @@ export function CvCheck({ detail, jobs, working }: { detail: JobDetail; jobs: Jo
       {worth.length ? <div className="check-group"><h3>Missing, but in your profile</h3><p>Worth adding, because your profile proves them. {draft ? 'Put them into the CV changes where they fit, or write a new version.' : 'Karva can use them when it writes your CV.'}</p>
         <ul className="source-list">{worth.map((keyword, index) => <li key={index}><strong><span lang={lang}>{keyword.word}</span>{notes(keyword) ? <> <span className="caption">{notes(keyword)}</span></> : null}</strong><span>{proof(keyword)}</span></li>)}</ul></div> : null}
       {onlyIfTrue.length ? <div className="check-group"><h3>Not in your CV or your profile</h3><p>Add one only if it is true. You can add it to a fact in your <a href="#/profile">profile</a>, then Karva can use it.</p>{chips(onlyIfTrue)}</div> : null}
+      {translated.length ? <div className="check-group"><h3>In your CV in another language</h3><p>Your CV already says this in another language. A program that looks for the exact word may not find it.</p>{chips(translated)}</div> : null}
       {found.length ? <div className="check-group"><details className="source-details"><summary>{unproven.length ? 'Other keywords in your CV' : 'In your CV'} ({found.length}{added ? `, ${added} new` : ''})</summary>{chips(found)}</details></div> : null}
       {check.layout.length || pages ? <div className="check-group"><h3>Can hiring software read your file?</h3>
         {check.layout.length ? <p>{problems.length ? `${counted(problems.length, 'thing')} can make it hard to read.` : 'Karva found nothing that makes it hard to read.'}</p> : null}

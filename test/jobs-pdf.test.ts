@@ -67,6 +67,15 @@ test('a Word that waits for an answer comes to the front', async t => {
   await maker.make({ id, revision: 1, kind: 'cv', docx, expected: [] });
   assert.deepEqual(state.calls, ['open', 'save', 'show', 'read', 'close']);
 });
+test('a Word that Karva has to start first gets more time before it comes to the front', async t => {
+  const { dir, state, options, id } = await setup(t), maker = new PdfMaker(dir, { ...options, patience: 200 }), wait = () => new Promise<void>(done => setTimeout(done, 320));
+  state.hold = wait();
+  await maker.make({ id, revision: 1, kind: 'cv', docx, expected: [] });
+  assert.deepEqual([state.calls.includes('show'), state.running], [false, false]);
+  Object.assign(state, { running: true, hold: wait() });
+  await maker.make({ id, revision: 2, kind: 'cv', docx, expected: [] });
+  assert.ok(state.calls.includes('show'));
+});
 test('closing Karva ends the work and closes the document; without Word nothing starts', async t => {
   const { state, make, maker, left, options } = await setup(t);
   let release = () => {};

@@ -42,7 +42,7 @@ function Downloads({ draft, pdfReady, onMade }: { draft: Draft; pdfReady: boolea
   const save = async (kind: PromptKind) => {
     if (making) return;
     setMaking(kind); setError('');
-    try { await saveFile(`/drafts/${draft.id}/${kind}.pdf`, `${kind === 'cv' ? 'CV' : 'Cover letter'}.pdf`); void onMade(); }
+    try { await saveFile(`/drafts/${draft.id}/${kind}.pdf`); void onMade(); }
     catch (failure) { setError((failure as Error).message); }
     finally { setMaking(undefined); }
   };

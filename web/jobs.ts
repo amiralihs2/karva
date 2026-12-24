@@ -217,27 +217,22 @@ export function placeIssues(issues: DraftIssue[], places: string[]) {
 }
 
 const inCv = (keyword: KeywordCheck) => keyword.after ?? keyword.before;
+const inOtherLanguage = (keyword: KeywordCheck) => !!keyword.translated && !inCv(keyword);
 /** One sentence of plain counts. It is never a score, because every hiring program counts differently. */
 export function checkResult({ keywords, from }: Pick<CvCheck, 'keywords' | 'from'>) {
   if (!keywords.length) return from === 'match' ? 'The posting names no clear keywords.' : 'Karva found no skill words it knows in this posting.';
-  const now = keywords.filter(inCv).length, more = now - keywords.filter(keyword => keyword.before).length, tailored = keywords.some(keyword => keyword.after !== undefined);
-  return `${now} of ${plural(keywords.length, 'keyword')} ${now === 1 ? 'is' : 'are'} in your CV${tailored ? ` for this job, ${more ? `${Math.abs(more)} ${more > 0 ? 'more' : 'fewer'} than` : 'as many as'} before` : ''}.`;
+  const now = keywords.filter(inCv).length, other = keywords.filter(inOtherLanguage).length, more = now - keywords.filter(keyword => keyword.before).length, tailored = keywords.some(keyword => keyword.after !== undefined);
+  return `${now} of ${plural(keywords.length, 'keyword')} ${now === 1 ? 'is' : 'are'} in your CV${tailored ? ` for this job, ${more ? `${Math.abs(more)} ${more > 0 ? 'more' : 'fewer'} than` : 'as many as'} before` : ''}.${other ? ` ${plural(other, 'other')} ${other === 1 ? 'is' : 'are'} there in another language.` : ''}`;
 }
-/** Each keyword stands in one group. A word that only the new text has, and no fact proves, is never listed as a success. */
+/** Each keyword stands in one group. A word that only the new text has, and no fact proves, is never listed as a success, and one the CV has in another language is never listed as missing. */
 export function keywordGroups(keywords: KeywordCheck[]) {
   const sorted = [...keywords].sort((a, b) => Number(a.importance === 'nice') - Number(b.importance === 'nice'));
   const proven = ({ factIds }: KeywordCheck) => factIds.length > 0, added = (keyword: KeywordCheck) => inCv(keyword) && !keyword.before;
-  const present = sorted.filter(inCv), missing = sorted.filter(keyword => !inCv(keyword)), unproven = present.filter(keyword => added(keyword) && !proven(keyword));
-  return { unproven, worth: missing.filter(proven), onlyIfTrue: missing.filter(keyword => !proven(keyword)), found: present.filter(keyword => !unproven.includes(keyword)).sort((a, b) => Number(added(b)) - Number(added(a))) };
+  const present = sorted.filter(inCv), translated = sorted.filter(inOtherLanguage), missing = sorted.filter(keyword => !inCv(keyword) && !inOtherLanguage(keyword)), unproven = present.filter(keyword => added(keyword) && !proven(keyword));
+  return { unproven, worth: missing.filter(proven), onlyIfTrue: missing.filter(keyword => !proven(keyword)), translated, found: present.filter(keyword => !unproven.includes(keyword)).sort((a, b) => Number(added(b)) - Number(added(a))) };
 }
 export const keywordChange = ({ before, after }: KeywordCheck) => after === undefined || after === before ? '' : after ? 'new' : 'removed for this job';
 export function pdfPages({ cvPages, letterPages }: NonNullable<CvCheck['pdf']>) {
   const parts = [cvPages ? `CV ${plural(cvPages, 'page')}` : '', letterPages ? `letter ${plural(letterPages, 'page')}` : ''].filter(Boolean);
   return parts.length ? `Your PDF: ${parts.join(', ')}.${letterPages > 1 ? ' A letter should fit on one page, so shorten it.' : ''}` : '';
-}
-/** The name the server gave the file: the full one when it can be read, else the plain one. */
-export function downloadName(disposition: string | null, fallback: string) {
-  const full = disposition?.match(/filename\*=UTF-8''([^;\s]+)/i)?.[1], plain = disposition?.match(/filename="([^"]+)"/i)?.[1];
-  try { if (full) return decodeURIComponent(full); } catch { /* the plain name follows */ }
-  return plain ?? fallback;
 }

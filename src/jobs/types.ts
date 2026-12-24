@@ -194,6 +194,8 @@ export type KeywordCheck = {
   word: string; importance: 'must' | 'nice';
   /** In the imported CV, and in the CV with this draft's changes (undefined without a draft). */
   before: boolean; after?: boolean;
+  /** The word itself is not in the CV (with the changes, when there is a draft), but its translation is. */
+  translated?: boolean;
   /** Accepted facts that prove it. Without one the user must not add it only to please a program. */
   factIds: string[];
 };

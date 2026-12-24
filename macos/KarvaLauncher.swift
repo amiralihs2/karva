@@ -154,7 +154,8 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
 
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
     guard let url = action.request.url else { return decisionHandler(.cancel) }
-    if ["about", "blob", "data"].contains(url.scheme ?? "") { return decisionHandler(.allow) }
+    // A file made by the page is saved. Shown, it would replace the workspace, and there is no way back.
+    if ["about", "blob", "data"].contains(url.scheme ?? "") { return decisionHandler(action.shouldPerformDownload ? .download : .allow) }
     if isWorkspace(url) {
       if action.shouldPerformDownload { return decisionHandler(.download) }
       // A hidden pop-up may only open the sign-in start page, which then redirects to ChatGPT.

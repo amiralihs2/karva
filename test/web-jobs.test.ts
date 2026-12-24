@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { Fact, SearchTrack } from '../src/domain.ts';
 import { defaultSettings, type Company, type DraftIssue, type JobSummary, type KeywordCheck, type SearchRun } from '../src/jobs/types.ts';
-import { ago, beforeKey, checkResult, clearForm, contactDetails, dayOf, downloadName, dueJobs, dueState, eventText, findSources, groupState, hasApplied, hasOldChecks, hasTyped, jobAge, keySites, keywordChange, keywordGroups, leftOut, nextDate, pdfPages, placeIssues, runNotes, runResult, scoutShares, searchJobs, searchLinks, searchSites, showForm, sourceRows, sourceState, textCheck, webUrl, type JobForms } from '../web/jobs.ts';
+import { ago, beforeKey, checkResult, clearForm, contactDetails, dayOf, dueJobs, dueState, eventText, findSources, groupState, hasApplied, hasOldChecks, hasTyped, jobAge, keySites, keywordChange, keywordGroups, leftOut, nextDate, pdfPages, placeIssues, runNotes, runResult, scoutShares, searchJobs, searchLinks, searchSites, showForm, sourceRows, sourceState, textCheck, webUrl, type JobForms } from '../web/jobs.ts';
+import { saveFile } from '../web/api.ts';
 import { keySaved, keysSaved } from '../web/keys.ts';
 import { afterSave } from '../web/useJobs.ts';
 
@@ -255,12 +256,24 @@ test('the CV check starts with plain counts and never a score', () => {
 test('a keyword without proof is never something to add, and new words without proof are shown', () => {
   const keywords = [keyword('Git', true, true, ['f'], 'nice'), keyword('SQL', true, true), keyword('Airflow', false, true), keyword('Docker', false, false, ['f'], 'nice'), keyword('Python', true, false, ['f']), keyword('Kafka', false, false), keyword('scikit-learn', false, true, ['f'], 'nice')];
   const groups = keywordGroups(keywords), words = Object.fromEntries(Object.entries(groups).map(([name, list]) => [name, list.map(({ word }) => word)]));
-  assert.deepEqual(words, { unproven: ['Airflow'], worth: ['Python', 'Docker'], onlyIfTrue: ['Kafka'], found: ['scikit-learn', 'SQL', 'Git'] });
+  assert.deepEqual(words, { unproven: ['Airflow'], worth: ['Python', 'Docker'], onlyIfTrue: ['Kafka'], translated: [], found: ['scikit-learn', 'SQL', 'Git'] });
   assert.equal(Object.values(groups).flat().length, keywords.length);
   assert.deepEqual(keywords.map(keywordChange), ['', '', 'new', '', 'removed for this job', '', 'new']);
   // Without a draft there is no before and after. A word of the imported CV is the user's own.
   const plain = keywordGroups([keyword('SQL', true), keyword('Docker', false, undefined, ['f'])]);
   assert.deepEqual([plain.unproven.length, plain.found.map(keywordChange), plain.worth.map(keywordChange)], [0, [''], ['']]);
+});
+
+test('a word the CV has in another language is neither missing nor counted as found', () => {
+  const other = (word: string, factIds: string[] = [], after?: boolean, before = false) => ({ ...keyword(word, before, after, factIds), translated: true });
+  const names = (keywords: KeywordCheck[]) => Object.fromEntries(Object.entries(keywordGroups(keywords)).filter(([, list]) => list.length).map(([name, list]) => [name, list.map(({ word }) => word)]));
+  const keywords = [keyword('SQL', true), other('Datenanalyse', ['f']), other('Deutsch'), keyword('Docker', false, undefined, ['f'])];
+  assert.deepEqual(names(keywords), { worth: ['Docker'], translated: ['Datenanalyse', 'Deutsch'], found: ['SQL'] });
+  assert.equal(checkResult({ keywords, from: 'match' }), '1 of 4 keywords is in your CV. 2 others are there in another language.');
+  assert.equal(checkResult({ keywords: [other('Deutsch', [], false), keyword('SQL', false, true, ['f'])], from: 'match' }), '1 of 2 keywords is in your CV for this job, 1 more than before. 1 other is there in another language.');
+  // The word itself counts as soon as the text for this job has it, and never twice.
+  const written = [other('Datenanalyse', ['f'], true)];
+  assert.deepEqual([names(written), checkResult({ keywords: written, from: 'match' })], [{ found: ['Datenanalyse'] }, '1 of 1 keyword is in your CV for this job, 1 more than before.']);
 });
 
 test('the pages of the PDF are named, and a long letter is said', () => {
@@ -269,9 +282,27 @@ test('the pages of the PDF are named, and a long letter is said', () => {
   assert.deepEqual([pdfPages({ cvPages: 2, letterPages: 0 }), pdfPages({ cvPages: 0, letterPages: 0 })], ['Your PDF: CV 2 pages.', '']);
 });
 
-test('a PDF is saved under the name the server gave', () => {
-  assert.equal(downloadName(`attachment; filename="Mina - Koeln - CV.pdf"; filename*=UTF-8''Mina%20-%20K%C3%B6ln%20%28Nord%29%20-%20CV.pdf`, 'CV.pdf'), 'Mina - Köln (Nord) - CV.pdf');
-  assert.equal(downloadName('attachment; filename="Mina - CV.pdf"', 'CV.pdf'), 'Mina - CV.pdf');
-  assert.equal(downloadName(`attachment; filename="Mina - CV.pdf"; filename*=UTF-8''%E0%A4%A`, 'CV.pdf'), 'Mina - CV.pdf');
-  assert.deepEqual([downloadName(null, 'CV.pdf'), downloadName('attachment', 'CV.pdf')], ['CV.pdf', 'CV.pdf']);
+test('a PDF is saved with a normal link to the server, after the page knows that it is ready', async t => {
+  const links: { href?: string; download?: string; clicked?: boolean }[] = [], asked: string[] = [];
+  const answer = (reply: () => Response) => t.mock.method(globalThis, 'fetch', async (path: string) => { asked.push(path); return reply(); });
+  const page = globalThis as { document?: unknown };
+  page.document = { createElement: () => { const link: (typeof links)[number] = {}; links.push(link); return Object.assign(link, { click() { link.clicked = true; }, remove() {} }); }, body: { append() {} } };
+  t.after(() => { delete page.document; });
+  answer(() => Response.json({ error: 'Word is not ready.' }, { status: 409 }));
+  await assert.rejects(saveFile('/drafts/a/cv.pdf'), /Word is not ready/);
+  answer(() => new Response('oops', { status: 500 }));
+  await assert.rejects(saveFile('/drafts/a/cv.pdf'), /could not be made/);
+  answer(() => { throw new TypeError('offline'); });
+  await assert.rejects(saveFile('/drafts/a/cv.pdf'), /does not answer/);
+  assert.equal(links.length, 0);
+  answer(() => new Response('%PDF-1.7'));
+  await saveFile('/drafts/a/cv.pdf');
+  assert.deepEqual(links.map(({ href, download, clicked }) => [href, download, clicked]), [[asked.at(-1), '', true]]);
+  assert.equal(asked.at(-1), '/api/drafts/a/cv.pdf');
+});
+
+test('the Mac window saves a file made by the page instead of opening it', () => {
+  const policy = /decidePolicyFor action:[\s\S]*?\n  }\n/.exec(readFileSync(new URL('../macos/KarvaLauncher.swift', import.meta.url), 'utf8'))![0];
+  assert.match(policy, /"blob"[^\n]*shouldPerformDownload \? \.download : \.allow/);
+  assert.doesNotMatch(policy.slice(0, policy.indexOf('shouldPerformDownload')), /decisionHandler\(\.allow\)/);
 });

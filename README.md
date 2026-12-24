@@ -44,13 +44,13 @@ Drafts must be approved before they can be downloaded as DOCX or PDF. An approve
 Karva makes PDF files with your own Microsoft Word for Mac, so the layout is exactly the one Word shows. Word works in the background with a copy; your open documents are not touched, and Word is closed again only if Karva started it and nothing else is open. Without a Mac or without Word there are only DOCX files.
 
 - The first time, macOS asks whether Karva may control Microsoft Word. Click Allow. If you said no: System Settings → Privacy & Security → Automation → Karva → Microsoft Word. Started from Terminal, the entry is called Terminal. A rebuilt `Karva.app` is asked again.
-- Word itself may ask once for access to Karva's folder. Karva brings the Word window to the front then. Click Select, then Grant Access.
+- Word itself may ask once for access to Karva's folder. Karva brings the Word window to the front when Word does not finish within about 6 seconds, or 15 seconds when Karva had to start Word first. Click Select, then Grant Access.
 - An app built before PDF files existed has to be rebuilt once with `npm run mac:app`; an update from inside the Mac app does that by itself. Otherwise macOS refuses without asking.
 - Karva reads the finished PDF again and keeps it only when your changed texts are in it. Finished files stay in `.data/pdf/`, readable only by you. The PDF of the version you sent is kept, so you can download the same file again; PDFs of replaced versions are deleted.
 
 ### CV check
 
-Every job page shows which keywords of the posting stand in your CV, before and after the changes of the current draft. ChatGPT names the keywords during the job check, and code keeps only words that really stand in the posting. For a job that was not checked yet, or was checked before Karva collected keywords, Karva uses its own list of known skill words; old checks stay valid and are not repeated. A keyword counts as proven only when an accepted fact names it. Add a missing keyword only when it is true. The writer gets the proven keywords and no others.
+Every job page shows which keywords of the posting stand in your CV, before and after the changes of the current draft. ChatGPT names the keywords during the job check, and code keeps only words that really stand in the posting. For a job that was not checked yet, or was checked before Karva collected keywords, Karva uses its own list of known skill words; old checks stay valid and are not repeated. A word that your CV names only in the other language, such as “data analysis” for “Datenanalyse”, is marked as a translation. A keyword counts as proven only when an accepted fact names it; a wish or an unclear answer is no proof. Add a missing keyword only when it is true. The writer gets the proven keywords and no others.
 
 A second part looks at the file itself: contact details only in the header, text boxes, columns, tables, pictures, section headings, e-mail address and length. Karva shows no ATS score, because hiring programs differ and such a number would be invented.
 
