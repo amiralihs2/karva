@@ -37,7 +37,22 @@ A search needs an accepted profile and at least one approved search track. It ru
 
 Without ChatGPT, steps 1 and 2 still run. When your plan's limit is reached, the AI steps stop, use nothing of the daily limits and continue in a later search. With “automatic” switched on, Karva searches every hour while it is open and catches up once after the computer slept; without a network it tries again after 2, 5 and 15 minutes. A profile you accept during a search is used from the next step on. An automatic search stops by itself for an update, a CV import, an analysis or signing out; a search you started has to finish or be cancelled first.
 
-Drafts must be approved before they can be downloaded as DOCX. An approved version never changes, including the name and contact lines of the letter: editing it starts a new version. When your profile changed after a version was written, Karva checks its text again and asks you to confirm before you approve it. Your edits keep the warnings about every text you did not change. Moving a job to Applied marks the approved version as submitted.
+Drafts must be approved before they can be downloaded as DOCX or PDF. An approved version never changes, including the name and contact lines of the letter: editing it starts a new version. When your profile changed after a version was written, Karva checks its text again and asks you to confirm before you approve it. Your edits keep the warnings about every text you did not change. Moving a job to Applied marks the approved version as submitted.
+
+### PDF files
+
+Karva makes PDF files with your own Microsoft Word for Mac, so the layout is exactly the one Word shows. Word works in the background with a copy; your open documents are not touched, and Word is closed again only if Karva started it and nothing else is open. Without a Mac or without Word there are only DOCX files.
+
+- The first time, macOS asks whether Karva may control Microsoft Word. Click Allow. If you said no: System Settings → Privacy & Security → Automation → Karva → Microsoft Word. Started from Terminal, the entry is called Terminal. A rebuilt `Karva.app` is asked again.
+- Word itself may ask once for access to Karva's folder. Karva brings the Word window to the front then. Click Select, then Grant Access.
+- An app built before PDF files existed has to be rebuilt once with `npm run mac:app`; an update from inside the Mac app does that by itself. Otherwise macOS refuses without asking.
+- Karva reads the finished PDF again and keeps it only when your changed texts are in it. Finished files stay in `.data/pdf/`, readable only by you. The PDF of the version you sent is kept, so you can download the same file again; PDFs of replaced versions are deleted.
+
+### CV check
+
+Every job page shows which keywords of the posting stand in your CV, before and after the changes of the current draft. ChatGPT names the keywords during the job check, and code keeps only words that really stand in the posting. For a job that was not checked yet, or was checked before Karva collected keywords, Karva uses its own list of known skill words; old checks stay valid and are not repeated. A keyword counts as proven only when an accepted fact names it. Add a missing keyword only when it is true. The writer gets the proven keywords and no others.
+
+A second part looks at the file itself: contact details only in the header, text boxes, columns, tables, pictures, section headings, e-mail address and length. Karva shows no ATS score, because hiring programs differ and such a number would be invented.
 
 LinkedIn and Bundesagentur für Arbeit are never read automatically. Open their search links yourself and paste a posting that interests you. Text you paste for a job Karva already knows replaces the old text, and the job is checked again. Karva does not open the address you paste.
 
@@ -110,7 +125,7 @@ npm run probe:sources
 
 Phase 0 stores this app's own credentials under ignored `.data/` with owner-only directory/file permissions on macOS. These files are not encrypted; OS keychain storage and Windows ACL verification remain implementation work. Local eve session history and diagnostics also live under ignored `.eve/`; keep both folders private. Never copy an installation's host identity or credentials to another user's machine. Each person signs in separately.
 
-`workspace.sqlite` stores imported originals, extracted CV text, drafts, immutable accepted versions, analysis activity, jobs, companies, suggestions, opened job pages and document versions. Your own keys for job sites are in `source-keys.json`; like the credentials, they are not encrypted. New or dismissed postings without notes or documents are deleted when no source has shown them for 60 days. The server binds only to `127.0.0.1`, checks its exact host, requires a per-launch HttpOnly/SameSite session cookie, and checks the origin of writes. OAuth credentials are never returned to the browser. Keep `.data/` private, and stop the app before making a simple file-copy backup of the database and its SQLite companion files. Backup/restore tooling is not implemented yet.
+`workspace.sqlite` stores imported originals, extracted CV text, drafts, immutable accepted versions, analysis activity, jobs, companies, suggestions, opened job pages and document versions. Finished PDF files are in `pdf/`. Your own keys for job sites are in `source-keys.json`; like the credentials, they are not encrypted. New or dismissed postings without notes or documents are deleted when no source has shown them for 60 days. The server binds only to `127.0.0.1`, checks its exact host, requires a per-launch HttpOnly/SameSite session cookie, and checks the origin of writes. OAuth credentials are never returned to the browser. Keep `.data/` private, and stop the app before making a simple file-copy backup of the database and its SQLite companion files. Backup/restore tooling is not implemented yet.
 
 Concurrent token refresh is serialized, and quitting waits for a running one (at most 30 seconds). Karva removes a `credentials.lock` whose process has stopped. No refresh is retried blindly after an ambiguous network result.
 
@@ -120,7 +135,7 @@ Concurrent token refresh is serialized, and quitting waits for a running one (at
 - Verify a complete scheduled search with a real ChatGPT account; so far it is tested with stand-ins for ChatGPT and the job sources.
 - Resolve BA and LinkedIn automatic discovery; Adzuna and Jooble need the user's own keys. The Jooble connection follows its documentation and is not yet tested with a real key.
 - Decide about SmartRecruiters: its robots.txt forbids reading the job API, while its documentation calls it public. Until then no further companies on SmartRecruiters are added.
-- Render tailored documents from the real templates and check their layout; PDF export is not implemented. The supplied templates passed the initial edit/render check with actual fonts; private outputs and verification reports are under `.data/documents/`. See [DOCUMENTS.md](DOCUMENTS.md) for generation requirements.
+- Render tailored documents from the real templates and check their layout. PDF export works with Word and invented documents; the real templates and the first permission questions inside `Karva.app` still have to be checked. The supplied templates passed the initial edit/render check with actual fonts; private outputs and verification reports are under `.data/documents/`. See [DOCUMENTS.md](DOCUMENTS.md) for generation requirements.
 
 The interface uses native React controls and locally bundled Geist and Oswald fonts. Home supports light and dark modes and displays activity from the local workspace. See [design notes](design/DESIGN.md) for earlier concepts and the current Home design.
 

@@ -4,7 +4,7 @@
 * { box-sizing: border-box; }
 html { scroll-padding-top: calc(var(--nav-height) + var(--s4)); }
 body { margin: 0; }
-h1, h2, h3, p, ul, ol, dl, dd, blockquote, fieldset { margin: 0; padding: 0; }
+h1, h2, h3, h4, p, ul, ol, dl, dd, blockquote, fieldset { margin: 0; padding: 0; }
 ul, ol { list-style: none; }
 button, input, textarea, select { font: inherit; color: inherit; }
 button, a, summary, label:has(input[type=checkbox]) { -webkit-tap-highlight-color: transparent; }
@@ -233,8 +233,8 @@ input[type=checkbox] { width: var(--icon-size); height: var(--icon-size); margin
 .source-details .source-text { height: auto; max-height: var(--source-height); }
 .trail { display: grid; gap: var(--s4); }
 .trail li { display: grid; grid-template-columns: var(--icon-tile) minmax(0, 1fr); gap: var(--s3); }
-.trail h3, .note h3 { font-size: var(--fs-md); font-weight: 500; }
-.trail p, .note p { color: var(--text-2); font-size: var(--fs-sm); }
+:is(.trail, .note, .check-group) h3, .trail h4 { font-size: var(--fs-md); font-weight: 500; }
+:is(.trail, .note, .check-group) p { color: var(--text-2); font-size: var(--fs-sm); }
 .trail .reached .tile { border-color: transparent; background: var(--success-soft); color: var(--success); }
 .run-report { display: grid; gap: var(--s2); margin-top: var(--s5); padding: var(--s4); border-radius: var(--r-md); background: var(--surface-2); font-size: var(--fs-sm); color: var(--text-2); }
 .run-report strong { color: var(--text); font-weight: 500; }
@@ -343,6 +343,16 @@ textarea.tall { min-height: var(--textarea-tall); line-height: 1.6; }
 .cv-edits .actions .helper { flex: 1; }
 .card-foot.stack { gap: var(--s2); }
 .state:focus-visible { border-radius: var(--r-xs); }
+.check-group { display: grid; gap: var(--s2); min-width: 0; }
+.check-group + .check-group { padding-top: var(--s4); border-top: var(--hairline) solid var(--border); }
+.check-group .source-details { margin-top: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: var(--s1); min-width: 0; }
+.chips .tag { gap: 0 var(--chip-gap); min-height: var(--tag-height); min-width: 0; padding-inline: var(--s2); }
+.chips .caption { color: var(--text-2); white-space: nowrap; }
+.check-group .source-list { color: var(--text-2); font-size: var(--fs-sm); }
+.notice p + .button { margin-top: var(--s2); }
+.check-list li { display: flex; gap: var(--s2); }
+.check-list svg { margin-top: var(--label-gap); }
 
 /* Applications */
 .select.small select { min-height: var(--button-small); padding-block: var(--s1); padding-left: var(--s2); border-radius: var(--r-sm); font-size: var(--fs-sm); }

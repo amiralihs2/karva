@@ -4,6 +4,7 @@ import type { Ask } from '../ai.ts';
 import type { Fact, SearchTrack } from '../domain.ts';
 import { containsQuote } from '../evidence.ts';
 import { trackNames } from '../facts.ts';
+import { verifyKeywords } from './cvcheck.ts';
 import { redactContact } from './docx.ts';
 import { type Job, type Match, type MatchOutput, matchOutputSchema } from './types.ts';
 
@@ -77,7 +78,11 @@ FOR EACH POSTING return one entry in "matches" with its exact jobId:
    - note: one short, simple English sentence that explains the status, at most 250 characters. For "unknown", say what the person should check.
 2. blockers (at most 4, usually none): only hard conditions in the posting that the facts show to be impossible for this person, for example "only for pupils" or "citizenship X required" when a fact shows another one. A missing skill, too little experience, a language level or an unknown fact is not a blocker. Each needs an exact quote under the same rules.
 3. summary: one or two short, simple English sentences for the person, at most 350 characters: what the job is, and the main reason for and against it. No score, no advice to apply, no praise.
-4. postingLanguage: the language the posting is mainly written in.`;
+4. postingLanguage: the language the posting is mainly written in.
+5. keywords (at most 16, the most important first): the skills, tools, methods, programming languages, spoken languages, fields of study and degrees that a hiring program or a recruiter would search for in a CV.
+   - word: one term of one to four words, copied character by character from the posting in its own language and spelling ("Power BI", "Datenanalyse", "Deutsch"). No sentence, no translation, no explanation. Split lists into single terms.
+   - importance: the same rule as for requirements.
+   - Leave out soft skills ("teamwork", "Eigeninitiative"), names and products of the employer that applicants need not know, places, benefits, contact data and general words such as "data" or "experience". Use an empty list when nothing is left.`;
 
 const typography = (text: string) => text.replace(/[‘’‚ʼ´`]/g, "'").replace(/[“”„«»]/g, '"').replace(/[‐‑‒–—−]/g, '-').replace(/[\u00ad\u200b-\u200d\ufeff]/g, '');
 const trimQuote = (quote: string) => typography(quote).trim().replace(/^"(.*)"$/s, '$1').replace(/^(?:\.{3}|…)|(?:\.{3}|…)$/g, '').trim();
@@ -154,9 +159,9 @@ export async function matchJobs(ask: Ask, { facts, jobs, tracks, model, signal, 
   for (const output of value.matches) {
     const job = batch.find(item => item.id === output.jobId);
     if (!job || matches.has(job.id)) continue;
-    const checked = verifyMatch(output, job, ids);
+    const checked = verifyMatch(output, job, ids), keywords = verifyKeywords(output.keywords, job);
     matches.set(job.id, {
-      ...rate(checked), ...checked, postingLanguage: output.postingLanguage, profileKey: key, model, at: now.toISOString(),
+      ...rate(checked), ...checked, keywords, postingLanguage: output.postingLanguage, profileKey: key, model, at: now.toISOString(),
       // Nothing in the answer could be checked, so its summary is not trustworthy either.
       summary: checked.requirements.length || checked.blockers.length ? output.summary.trim() : 'Karva found no clear requirements in this posting. Please read it yourself.',
     });

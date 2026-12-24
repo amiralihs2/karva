@@ -49,6 +49,8 @@ export const matchOutputSchema = z.object({
   })).max(14),
   blockers: z.array(z.object({ reason: z.string().max(200), quote: z.string().max(400) })).max(4),
   postingLanguage: z.enum(['English', 'German', 'Other']),
+  /** Skills, tools and terms copied word for word from the posting, for the CV check. */
+  keywords: z.array(z.object({ word: z.string().max(60), importance: z.enum(['must', 'nice']) })).max(16),
 });
 export type MatchOutput = z.infer<typeof matchOutputSchema>;
 export type Requirement = MatchOutput['requirements'][number];
@@ -59,6 +61,8 @@ export type Match = {
   profileKey: string; model: string; at: string;
   /** Requirements dropped because their quote is not in the posting; many of them make the result uncertain. */
   dropped?: number;
+  /** Only words that really stand in the posting; missing in checks made before Karva collected them. */
+  keywords?: MatchOutput['keywords'];
 };
 
 export type JobEvent = { at: string; message: string };
@@ -179,11 +183,31 @@ export type JobsSnapshot = {
   jobs: JobSummary[]; run?: SearchRun; settings: JobSettings; companies: Company[]; leads: Lead[]; prompts: WritingPrompt[];
   /** Work in progress for single jobs, by job id. */
   working: Record<string, 'matching' | 'writing'>;
+  /** Microsoft Word is installed, so Karva can make PDF files with it. */
+  pdfReady?: boolean;
   usedToday: { matches: number; drafts: number }; adzunaReady: boolean; joobleReady?: boolean;
   /** Why searching is impossible right now, in words for the user. */
   blocked?: string; nextSearchAt?: string;
 };
+/** Where a keyword of the posting stands. No total score: hiring programs differ, and an invented percentage would mislead. */
+export type KeywordCheck = {
+  word: string; importance: 'must' | 'nice';
+  /** In the imported CV, and in the CV with this draft's changes (undefined without a draft). */
+  before: boolean; after?: boolean;
+  /** Accepted facts that prove it. Without one the user must not add it only to please a program. */
+  factIds: string[];
+};
+/** One thing about the file that can stop a hiring program from reading it. */
+export type LayoutCheck = { id: string; ok: boolean; title: string; detail: string };
+export type CvCheck = {
+  keywords: KeywordCheck[]; layout: LayoutCheck[];
+  /** 'match': found by ChatGPT and verified in the posting. 'words': only known skill words found by code, because the job was not checked yet or long ago. */
+  from: 'match' | 'words';
+  /** From the finished PDF, when it was made for this draft revision. */
+  pdf?: { cvPages: number; letterPages: number };
+};
 export type JobDetail = {
+  check?: CvCheck;
   job: Job; stale: boolean; draft?: Draft;
   /** The accepted profile changed since this draft was written; its issues are rechecked against the current facts. */
   draftStale?: boolean; draftVersions: { id: string; createdAt: string; approved: boolean; submitted: boolean; prompts: string }[];

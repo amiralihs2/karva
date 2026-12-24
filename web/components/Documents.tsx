@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Download, LoaderCircle, PenLine, Undo2 } from 'lucide-react';
 import type { Draft, DraftIssue, JobDetail, JobsSnapshot, Language, PromptKind } from '../../src/jobs/types.ts';
-import { api } from '../api.ts';
+import { api, saveFile } from '../api.ts';
 import { counted, hasApplied, placeIssues, textCheck } from '../jobs.ts';
 import { useEdit, type JobsController } from '../useJobs.ts';
 import { useUnsaved } from '../unsaved.ts';
@@ -35,8 +35,27 @@ const toForm = (draft: Draft) => ({
   subject: draft.letter.subject, greeting: draft.letter.greeting, paragraphs: draft.letter.paragraphs.map(({ text }) => text), closing: draft.letter.closing,
 });
 
+/** Only for approved drafts. Word makes the PDF, which takes a moment, so the page waits for it instead of leaving the user in doubt. */
+function Downloads({ draft, pdfReady, onMade }: { draft: Draft; pdfReady: boolean; onMade: () => Promise<void> }) {
+  const [making, setMaking] = useState<PromptKind>();
+  const [error, setError] = useState('');
+  const save = async (kind: PromptKind) => {
+    if (making) return;
+    setMaking(kind); setError('');
+    try { await saveFile(`/drafts/${draft.id}/${kind}.pdf`, `${kind === 'cv' ? 'CV' : 'Cover letter'}.pdf`); void onMade(); }
+    catch (failure) { setError((failure as Error).message); }
+    finally { setMaking(undefined); }
+  };
+  const word = (kind: PromptKind, label: string, tone: string) => <a className={`button ${tone}`} href={`/api/drafts/${draft.id}/${kind}.docx`} download><Download />{label}</a>;
+  return <>{pdfReady ? (['cv', 'letter'] as const).map(kind => <button key={kind} className={`button ${kind === 'cv' ? 'primary' : 'secondary'}`} aria-busy={making === kind} disabled={!!making && making !== kind} onClick={() => { void save(kind); }}>{making === kind ? <LoaderCircle className="spin" /> : <Download />}Download {kind === 'cv' ? 'CV' : 'letter'} (PDF)</button>) : null}
+    {pdfReady ? <span className="actions">{word('cv', 'CV (Word)', 'ghost small')}{word('letter', 'Letter (Word)', 'ghost small')}</span> : <>{word('cv', 'Download CV (Word)', 'secondary')}{word('letter', 'Download letter (Word)', 'secondary')}</>}
+    <p className={making ? 'helper full' : 'visually-hidden'} role="status">{making ? 'Word is making your PDF. This can take a moment.' : ''}</p>
+    {error ? <div className="full"><Notice tone="error">{error}</Notice></div> : null}
+    {pdfReady ? null : <p className="helper full">For a PDF, open the file, choose Print and save it as PDF. Look through it once, because the layout can change without Microsoft Word.</p>}</>;
+}
+
 /** `lock` says why the text cannot be changed right now. */
-function Editor({ draft, jobs, lock, stale, onSaved, onApprove, onDirty }: { draft: Draft; jobs: JobsController; lock: string; stale: boolean; onSaved: () => Promise<void>; onApprove: (draft: Draft, stale: boolean) => void; onDirty: (dirty: boolean) => void }) {
+function Editor({ draft, jobs, lock, stale, pdfReady, onSaved, onApprove, onDirty }: { draft: Draft; jobs: JobsController; lock: string; stale: boolean; pdfReady: boolean; onSaved: () => Promise<void>; onApprove: (draft: Draft, stale: boolean) => void; onDirty: (dirty: boolean) => void }) {
   const [tab, setTab] = useState<'letter' | 'cv'>('letter');
   const [problem, setProblem] = useState('');
   const [saving, setSaving] = useState(false);
@@ -97,10 +116,10 @@ function Editor({ draft, jobs, lock, stale, onSaved, onApprove, onDirty }: { dra
     </div>
     <div className="card-foot actions">
       {draft.approvedAt && !dirty ? <><span className="state" id="draft-state" tabIndex={-1}><Check />Approved</span>
-        <a className="button secondary" href={`/api/drafts/${draft.id}/cv.docx`} download><Download />Download CV</a><a className="button secondary" href={`/api/drafts/${draft.id}/letter.docx`} download><Download />Download letter</a></>
+        <Downloads draft={draft} pdfReady={pdfReady} onMade={onSaved} /></>
         : lock ? <p className="helper">{lock}</p>
           : <><button className="button primary" disabled={busy} onClick={() => { void approve(); }}>{busy ? <LoaderCircle className="spin" /> : <Check />}{dirty ? 'Save and approve' : 'Approve'}</button>
-            <button className="button secondary" disabled={busy || !dirty} onClick={() => { void save(); }}>Save</button>{dirty ? <button className="button ghost" disabled={busy} onClick={() => { setProblem(''); form.reset(); }}>Undo my changes</button> : <p className="helper">{textCheck} Then you can download the Word files.</p>}</>}
+            <button className="button secondary" disabled={busy || !dirty} onClick={() => { void save(); }}>Save</button>{dirty ? <button className="button ghost" disabled={busy} onClick={() => { setProblem(''); form.reset(); }}>Undo my changes</button> : <p className="helper">{textCheck} Then you can download the {pdfReady ? 'PDF' : 'Word'} files.</p>}</>}
     </div>
   </>;
 }
@@ -133,7 +152,7 @@ export function Documents({ detail, snapshot, jobs, reload }: { detail: JobDetai
     {writing ? <LoaderCircle className="spin" /> : draft?.submittedAt && hasApplied(job.stage) ? <span className="badge approved">Sent</span> : draft ? <span className={`badge ${draft.approvedAt ? 'approved' : 'draft'}`}>{draft.approvedAt ? 'Approved' : 'To review'}</span> : null}</header>
     {failed && !writing ? <div className="card-body"><Notice tone="error">{job.history.at(-1)?.message ?? 'The documents could not be written. Try again.'}</Notice></div> : null}
     {viewingOlder ? <div className="card-body"><Notice>You’re reading an older version. <button className="link" onClick={() => { setOlder(undefined); focusSoon('documents-title'); }}>Back to the newest</button></Notice></div> : null}
-    {draft ? <Editor key={draft.id} draft={draft} jobs={jobs} lock={viewingOlder ? 'This version was not approved.' : writing ? 'Karva is writing a new version.' : ''} stale={!!detail.draftStale && !viewingOlder} onSaved={reload} onApprove={(selected, stale) => { if (stale || selected.issues.length) setConfirming({ draft: selected, stale }); else void approve(selected); }} onDirty={setDirty} />
+    {draft ? <Editor key={draft.id} draft={draft} jobs={jobs} lock={viewingOlder ? 'This version was not approved.' : writing ? 'Karva is writing a new version.' : ''} stale={!!detail.draftStale && !viewingOlder} pdfReady={!!snapshot.pdfReady} onSaved={reload} onApprove={(selected, stale) => { if (stale || selected.issues.length) setConfirming({ draft: selected, stale }); else void approve(selected); }} onDirty={setDirty} />
       : writing ? null : <div className="card-body"><WriteForm detail={detail} snapshot={snapshot} jobs={jobs} first unsaved={false} onStarted={() => setAsked({ before: undefined, ended: false })} /></div>}
     {draft ? <div className="card-foot stack">
       <p className="helper">Written with {draft.model}{draft.checkerModel ? `, checked with ${draft.checkerModel}` : ''}</p>

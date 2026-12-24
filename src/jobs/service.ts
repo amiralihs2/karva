@@ -9,10 +9,12 @@ import { readJson, writeJson } from '../storage.ts';
 import type { WorkspaceService } from '../workspace.ts';
 import { fetchBoard, parseBoardUrl } from './boards.ts';
 import { checkDraft } from './claims.ts';
-import { applyCvEdits, cvParagraphs, letterDocx } from './docx.ts';
+import { cvCheck } from './cvcheck.ts';
+import { applyCvEdits, cvParagraphs, cvStructure, letterDocx } from './docx.ts';
 import { feeds as knownFeeds } from './feeds/registry.ts';
 import { jobKey, languageTwins, relevance, sameText } from './filter.ts';
-import { matchJobs, profileKey } from './match.ts';
+import { matchJobs, profileKey, shareableFacts } from './match.ts';
+import { PdfMaker, type PdfOptions } from './pdf.ts';
 import { builtinPrompts } from './prompts.ts';
 import { runScout } from './scout.ts';
 import { collect, feedReports, type Collected, type Feeds, type Finished } from './sources.ts';
@@ -78,8 +80,8 @@ const turnedAway = (error: unknown) => limitReached(error) || ['401', '403'].inc
 const aiProblem = (error: unknown) => { if (error instanceof AppError) return error.message; const status = limitReached(error) ? '429' : statusOf(error); return safeAiError(status ? new Error(`HTTP ${status}`) : error); };
 
 /** File names must survive every system; the readable name travels beside a plain one. */
-export function attachment(parts: string[]) {
-  const name = `${parts.map(part => [...part.normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Cs}\\/:*?"<>|]+/gu, ' ').replace(/\s+/g, ' ').trim()].slice(0, 80).join('')).filter(Boolean).join(' - ')}.docx`;
+export function attachment(parts: string[], type: 'docx' | 'pdf' = 'docx') {
+  const name = `${parts.map(part => [...part.normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Cs}\\/:*?"<>|]+/gu, ' ').replace(/\s+/g, ' ').trim()].slice(0, 80).join('')).filter(Boolean).join(' - ')}.${type}`;
   const german: Record<string, string> = { ä: 'ae', ö: 'oe', ü: 'ue', Ä: 'Ae', Ö: 'Oe', Ü: 'Ue', ß: 'ss' };
   const ascii = name.replace(/[äöüÄÖÜß]/g, letter => german[letter]).normalize('NFKD').replace(/[^\x20-\x7e]|[%;]/g, '').replace(/^[\s.-]+/, '').replace(/\s+/g, ' ');
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, letter => `%${letter.charCodeAt(0).toString(16).toUpperCase()}`)}`;
@@ -106,6 +108,8 @@ export type JobServiceOptions = {
   ask?: (model: string, thinking: Thinking) => Ask; fetch?: typeof fetch; now?: () => Date;
   /** Keys from the environment; the ones the user stored go first. */
   adzuna?: { appId: string; appKey: string }; jooble?: string; keys?: SourceKeys; feeds?: Feeds;
+  /** How Microsoft Word is reached; tests replace it. */
+  pdf?: PdfOptions;
 };
 
 /** Finds, checks and prepares jobs. One search runs at a time; work the user asks for on a single job runs beside it, one after another. */
@@ -131,9 +135,13 @@ export class JobService {
   private finished: Finished = new Map();
   private keys: SourceKeys;
   private savingKeys: Promise<unknown> = Promise.resolve();
+  private readonly pdf: PdfMaker;
+  /** CV files read for the CV check. An imported file never changes, so each is read once. */
+  private readonly cvs = new Map<string, Promise<{ paragraphs: Awaited<ReturnType<typeof cvParagraphs>>; structure: Awaited<ReturnType<typeof cvStructure>> } | undefined>>();
   constructor(private readonly workspace: WorkspaceService, private readonly options: JobServiceOptions = {}) {
     this.keys = options.keys ?? {};
     this.store = new JobStore(workspace.database.db);
+    this.pdf = new PdfMaker(workspace.dir, options.pdf);
     this.addStarters();
     workspace.makeRoom = () => this.makeRoom();
   }
@@ -242,7 +250,7 @@ export class JobService {
   async close() {
     for (const timer of this.timers) clearTimeout(timer);
     this.closing.abort(); this.active?.controller.abort();
-    await this.settled();
+    await Promise.all([this.settled(), this.pdf.close()]);
   }
 
   // Search
@@ -658,13 +666,24 @@ export class JobService {
     this.change(draft.jobId, () => ({}), 'You approved the CV and cover letter.');
     return approved;
   }
-  async download(id: string, kind: PromptKind): Promise<{ file: Buffer; disposition: string }> {
+  async download(id: string, kind: PromptKind, type: 'docx' | 'pdf' = 'docx'): Promise<{ file: Buffer; disposition: string }> {
     const draft = this.requireDraft(id);
     if (!draft.approvedAt) throw new AppError(409, 'Check and approve these documents before downloading them.');
+    if (type === 'docx') return this.wordFile(draft, draft.approvedAt, kind);
+    const { letter, cvEdits, approvedAt } = draft, { file, disposition } = await this.wordFile(draft, approvedAt, kind, 'pdf');
+    const pdf = await this.pdf.make({
+      id, revision: draft.revision, kind, docx: file,
+      expected: kind === 'cv' ? cvEdits.filter(edit => edit.action === 'rewrite').map(edit => edit.text) : [letter.subject, letter.greeting, ...letter.paragraphs.map(paragraph => paragraph.text)],
+    });
+    // What was sent stays, and so does the version that would be sent next. Any other file can be made again.
+    await this.pdf.prune(other => { const known = this.store.draft(other); return !!known && (!!known.submittedAt || this.store.drafts(known.jobId).find(version => version.approvedAt)?.id === other); });
+    return { file: pdf, disposition };
+  }
+  private async wordFile(draft: Draft, approvedAt: string, kind: PromptKind, type?: 'pdf'): Promise<{ file: Buffer; disposition: string }> {
     const job = this.requireJob(draft.jobId), { name, contact } = draft.sender ?? senderDetails(this.facts());
-    const disposition = attachment([name, job.company, kind === 'cv' ? 'CV' : draft.language === 'German' ? 'Anschreiben' : 'Cover letter']);
+    const disposition = attachment([name, job.company, kind === 'cv' ? 'CV' : draft.language === 'German' ? 'Anschreiben' : 'Cover letter'], type);
     // Sender and date are from the approval, so the same version always gives the same letter.
-    if (kind === 'letter') return { disposition, file: letterDocx({ letter: draft.letter, language: draft.language, name, contact, company: job.company, date: new Date(draft.approvedAt) }) };
+    if (kind === 'letter') return { disposition, file: letterDocx({ letter: draft.letter, language: draft.language, name, contact, company: job.company, date: new Date(approvedAt) }) };
     const original = this.workspace.database.original(draft.documentId);
     if (!original) throw new AppError(404, 'The CV file of this version is missing.');
     return { disposition, file: await applyCvEdits(original, draft.cvEdits.map(({ paragraph, action, text }) => ({ paragraph, action, text }))) };
@@ -782,9 +801,28 @@ export class JobService {
     const blocked = typeof scope === 'string' ? scope : undefined;
     return {
       jobs, run: this.lastRun(), settings, companies: this.store.companies.all(), leads: this.store.leads.all(), prompts: this.prompts(),
-      working: Object.fromEntries(this.working), usedToday: { matches: usage.matches, drafts: usage.drafts }, ...this.keysReady(), blocked,
+      working: Object.fromEntries(this.working), usedToday: { matches: usage.matches, drafts: usage.drafts }, ...this.keysReady(), pdfReady: this.pdf.ready, blocked,
       ...(settings.automatic && this.startedAt !== undefined && !blocked && !this.active ? { nextSearchAt: new Date(Math.max(this.nextSearch(), this.now().getTime())).toISOString() } : {}),
     };
+  }
+  private cv(id: string) {
+    const known = this.cvs.get(id);
+    if (known) return known;
+    const original = this.workspace.database.original(id);
+    // A file Karva cannot take apart simply has no check; the page around it still works.
+    const read = original ? Promise.all([cvParagraphs(original), cvStructure(original)]).then(([paragraphs, structure]) => ({ paragraphs, structure }), () => undefined) : Promise.resolve(undefined);
+    this.cvs.set(id, read);
+    if (this.cvs.size > 3) this.cvs.delete(this.cvs.keys().next().value!);
+    return read;
+  }
+  /** Everything a job page shows, with the CV check. */
+  async view(id: string): Promise<JobDetail> {
+    this.requireJob(id);
+    const { database } = this.workspace, documentId = this.store.drafts(id)[0]?.documentId ?? database.accepted()?.documentId ?? database.document()?.id;
+    const cv = documentId ? await this.cv(documentId) : undefined, detail = this.detail(id), { job, draft } = detail;
+    if (!cv || draft && draft.documentId !== documentId) return detail;
+    const pdf = draft && await this.pdf.pages(draft.id, draft.revision);
+    return { ...detail, check: cvCheck({ job, ...cv, edits: draft?.cvEdits, facts: shareableFacts(this.facts()), pdf }) };
   }
   detail(id: string): JobDetail {
     const job = this.requireJob(id), facts = this.facts(), versions = this.store.drafts(id), current = versions[0];

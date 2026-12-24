@@ -38,22 +38,22 @@ async function jobRoutes(jobs: JobService, request: IncomingMessage, response: S
   if (route === 'PUT /jobs/keys') { reply(response, 200, await jobs.saveKeys(await body())); return true; }
   if (route === 'POST /companies') { reply(response, 201, await jobs.addCompany(await body())); return true; }
   if (route === 'POST /prompts') { reply(response, 201, jobs.addPrompt(await body())); return true; }
-  const item = /^(GET|POST|PATCH|DELETE) \/(jobs|drafts|companies|leads|prompts)\/([a-z0-9-]{1,60})(?:\/(match|draft|approve|default|cv\.docx|letter\.docx))?$/.exec(route);
+  const item = /^(GET|POST|PATCH|DELETE) \/(jobs|drafts|companies|leads|prompts)\/([a-z0-9-]{1,60})(?:\/(match|draft|approve|default|(?:cv|letter)\.(?:docx|pdf)))?$/.exec(route);
   if (!item) return false;
   const [, method, area, id, action = ''] = item;
   // Only the built-in writing prompts have a readable id.
   if (area !== 'prompts' && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) return false;
   switch (`${method} ${area} ${action}`.trim()) {
-    case 'GET jobs': reply(response, 200, jobs.detail(id)); return true;
+    case 'GET jobs': reply(response, 200, await jobs.view(id)); return true;
     case 'PATCH jobs': reply(response, 200, jobs.updateJob(id, await body())); return true;
     case 'POST jobs match': await jobs.requestMatch(id); reply(response, 202, {}); return true;
     case 'POST jobs draft': await jobs.requestDraft(id, await body()); reply(response, 202, {}); return true;
     case 'GET drafts': reply(response, 200, jobs.draft(id)); return true;
     case 'PATCH drafts': reply(response, 200, await jobs.updateDraft(id, await body())); return true;
     case 'POST drafts approve': reply(response, 200, jobs.approveDraft(id, await body())); return true;
-    case 'GET drafts cv.docx': case 'GET drafts letter.docx': {
-      const { file, disposition } = await jobs.download(id, action === 'cv.docx' ? 'cv' : 'letter');
-      response.writeHead(200, { 'content-type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'content-length': file.length, 'content-disposition': disposition }).end(file); return true;
+    case 'GET drafts cv.docx': case 'GET drafts letter.docx': case 'GET drafts cv.pdf': case 'GET drafts letter.pdf': {
+      const [kind, type] = action.split('.') as ['cv' | 'letter', 'docx' | 'pdf'], { file, disposition } = await jobs.download(id, kind, type);
+      response.writeHead(200, { 'content-type': type === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'content-length': file.length, 'content-disposition': disposition }).end(file); return true;
     }
     case 'PATCH companies': reply(response, 200, jobs.updateCompany(id, await body())); return true;
     case 'DELETE companies': jobs.removeCompany(id); reply(response, 200, {}); return true;

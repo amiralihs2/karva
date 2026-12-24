@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { ArrowLeft, ArrowUpRight, Bookmark, Undo2, X } from 'lucide-react';
 import { ApplyPanel, History, Requirements, Tracking } from '../components/JobPanels.tsx';
+import { CvCheck } from '../components/CvCheck.tsx';
 import { Documents } from '../components/Documents.tsx';
 import { Score, VerdictBadge } from '../components/JobParts.tsx';
 import { Notice, PageIntro } from '../components/Primitives.tsx';
@@ -33,6 +34,7 @@ export function JobPage({ id, controller, jobs }: { id: string; controller: Work
       <div className="stack-cards">
         <Requirements detail={detail} jobs={jobs} working={working === 'matching'} />
         <Documents detail={detail} snapshot={snapshot} jobs={jobs} reload={reload} />
+        <CvCheck detail={detail} jobs={jobs} working={working === 'matching'} />
         <section className="card" aria-labelledby="posting-title"><header className="card-head"><div><h2 className="card-title" id="posting-title">Full posting</h2><p>{links.length ? <>From {links.map((link, index) => <span key={link.url}>{index ? ', ' : ''}<a href={link.url} target="_blank" rel="noreferrer">{sourceName(link.source)}</a></span>)}</> : sourceName(job.source)}</p></div></header>
           <div className="card-body"><details className="source-details flush"><summary>Show the text</summary><div className="posting-text" lang={job.match?.postingLanguage === 'German' ? 'de' : undefined}>{job.description}</div></details></div></section>
       </div>

@@ -22,7 +22,7 @@ Apply the user's universal cover-letter prompt to jobs, internships and PhD posi
 7. Ensure the result fits the selected role and company. Do not carry over the reference letter's old employer, role or biographical claims.
 8. Support English and German. Present a reviewable draft before export and retain the version the user actually submitted.
 
-These are product requirements; the generation pipeline is not implemented yet.
+These are product requirements; `src/jobs/writer.ts` and `src/jobs/claims.ts` implement and check them.
 
 ## Initial layout verification
 
@@ -32,4 +32,11 @@ A controlled short CV subtitle edit preserved all other package parts and change
 
 The renderer initially substituted fonts. A private fontconfig fixed font discovery using installed Microsoft/system fonts; no fonts were copied or redistributed. The application must detect effective fonts on each installation, render every generated document, check overflow and provide previews before claiming fidelity.
 
-Private template files, the manifest, user confirmations, exports and QA evidence live under ignored `.data/documents/`. The product now imports DOCX CV text into private SQLite storage and offers AI extraction plus explicit profile review. The old letter is never loaded by profile analysis. Existing explicit education confirmations apply only when the imported CV's hash matches the original reference; another user's upload cannot inherit them. Full tailored DOCX/PDF generation is separate upcoming work.
+Private template files, the manifest, user confirmations, exports and QA evidence live under ignored `.data/documents/`. The product now imports DOCX CV text into private SQLite storage and offers AI extraction plus explicit profile review. The old letter is never loaded by profile analysis. Existing explicit education confirmations apply only when the imported CV's hash matches the original reference; another user's upload cannot inherit them. Tailored DOCX files are made by `src/jobs/docx.ts`, PDF files by the user's own Microsoft Word through `src/jobs/pdf.ts`.
+
+## PDF and CV check
+
+- The PDF comes from the approved DOCX, saved by Word itself, so fonts and page breaks are Word's. Karva then reads the file with the PDF reader of macOS: it must have pages, readable text and every changed text. Otherwise it is not offered.
+- One finished PDF is kept per draft version and document. The one of the submitted version is never deleted or made again while it is there.
+- The CV check compares words, not meaning. Spelling variants such as “PowerBI” and “Power BI” count as the same word; a translation counts as proof but not as present in the CV.
+- A keyword without an accepted fact is shown as not proven. No text may ask the user to add it anyway, and no total score is shown.

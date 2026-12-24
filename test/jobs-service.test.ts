@@ -9,6 +9,7 @@ import type { Profile } from '../src/domain.ts';
 import { readCv } from '../src/documents.ts';
 import { cvParagraphs } from '../src/jobs/docx.ts';
 import { type Feed, FeedRefused, type FeedReader } from '../src/jobs/feeds/types.ts';
+import { fakeWord } from './fake-word.ts';
 import { attachment, JobService, keptFindings, loadSourceKeys, senderDetails } from '../src/jobs/service.ts';
 import { JobStore } from '../src/jobs/store.ts';
 import type { Company, Draft, Job, JobDetail, JobsSnapshot, Lead, WritingPrompt } from '../src/jobs/types.ts';
@@ -45,7 +46,7 @@ async function setup(t: TestContext, options: { connected?: boolean; accepted?: 
   if (options.accepted !== false) workspace.database.acceptDraft(profile.id, 0);
   const clock = { now: new Date() }, site = { jobs: options.jobs ?? [posting('one', 'Working Student Data Engineering (m/f/d)')], requests: 0, down: false }, asked: string[] = [], jooble: string[] = [];
   const answers: Record<string, Reply> = {
-    match: ({ prompt }) => ({ matches: (JSON.parse(prompt).postings as { jobId: string }[]).map(({ jobId }) => ({ jobId, summary: 'A good fit.', requirements: ['You know Python', 'write SQL queries', 'enrolled at a university'].map(quote => requirement(quote, [skills.id])), blockers: [], postingLanguage: 'English' })) }),
+    match: ({ prompt }) => ({ matches: (JSON.parse(prompt).postings as { jobId: string }[]).map(({ jobId }) => ({ jobId, summary: 'A good fit.', requirements: ['You know Python', 'write SQL queries', 'enrolled at a university'].map(quote => requirement(quote, [skills.id])), blockers: [], postingLanguage: 'English', keywords: [{ word: 'Python', importance: 'must' }, { word: 'SQL', importance: 'must' }, { word: 'Data engineering', importance: 'must' }, { word: 'Kafka', importance: 'must' }] })) }),
     write: () => ({ cvEdits: [{ paragraph: 6, action: 'rewrite', text: 'SQL, Python, data analysis', factIds: [skills.id], reason: 'The posting asks for SQL first.' }],
       letter: { subject: 'Application as Working Student Data Engineering', greeting: 'Dear Hiring Team,', closing: 'Kind regards',
         paragraphs: [{ text: 'I would like to join your data team.', factIds: [], postingQuote: 'You know Python' }, { text: 'In my studies I work with Python and SQL.', factIds: [skills.id], postingQuote: 'write SQL queries' }] }, missing: [] }),
@@ -68,7 +69,7 @@ async function setup(t: TestContext, options: { connected?: boolean; accepted?: 
     return new Response('', { status: 404 });
   }) as typeof fetch;
   // Remembers which model and thinking level every request really went to.
-  const make = (service: WorkspaceService) => new JobService(service, { ask: (model, thinking) => (request => { used.push(`${request.webSearch ? 'scout' : request.system.includes('You check an adapted CV') ? 'check' : request.system.includes('You adapt one applicant') ? 'write' : 'match'} ${model} ${thinking}`); return ask(request); }) as Ask, fetch: transport, now: () => new Date(clock.now), feeds: { list: options.feeds?.list ?? [], readers: options.feeds ? { successfactors: options.feeds.read } : {} }, ...options.env });
+  const make = (service: WorkspaceService) => new JobService(service, { ask: (model, thinking) => (request => { used.push(`${request.webSearch ? 'scout' : request.system.includes('You check an adapted CV') ? 'check' : request.system.includes('You adapt one applicant') ? 'write' : 'match'} ${model} ${thinking}`); return ask(request); }) as Ask, fetch: transport, now: () => new Date(clock.now), feeds: { list: options.feeds?.list ?? [], readers: options.feeds ? { successfactors: options.feeds.read } : {} }, pdf: { installed: () => false }, ...options.env });
   const jobs = make(workspace);
   jobs.updateSettings({ automatic: !!options.automatic, sources: { companies: false, himalayas: false, adzuna: false } });
   t.after(async () => { await jobs.close(); await workspace.close().catch(() => {}); await rm(dir, { recursive: true, force: true }); });
@@ -292,6 +293,47 @@ test('saved work survives a restart, an interrupted search is marked and old unt
     assert.equal(new JobStore(reopened.database.db).jobs().length, 1);
   } finally { await again.close(); await reopened.close(); }
 });
+test('a job page shows the CV check, before and after the changes, also for checks without keywords', async t => {
+  const { jobs, search, skills, asked } = await setup(t);
+  const id = (await search()).jobs[0].id, { check, draft } = await jobs.view(id);
+  assert.deepEqual(check!.keywords, [{ word: 'Python', importance: 'must', before: true, after: true, factIds: [skills.id] }, { word: 'SQL', importance: 'must', before: true, after: true, factIds: [skills.id] }, { word: 'Data engineering', importance: 'must', before: false, after: false, factIds: [] }]);
+  assert.deepEqual([check!.from, check!.pdf, check!.layout.some(item => item.id === 'email')], ['match', undefined, true]);
+  const { letter } = draft!;
+  await jobs.updateDraft(draft!.id, { revision: 0, cvEdits: [{ paragraph: 6, action: 'remove', text: '' }], letter: { ...letter, paragraphs: letter.paragraphs.map(item => item.text) } });
+  assert.deepEqual((await jobs.view(id)).check!.keywords.map(({ word, after }) => [word, after])[1], ['SQL', false]);
+  // A check made before Karva collected keywords stays valid: nothing is checked again.
+  const { keywords: _, ...old } = jobs.store.job(id)!.match!;
+  jobs.store.saveJob({ ...jobs.store.job(id)!, match: old }); asked.length = 0;
+  assert.deepEqual([jobs.snapshot().jobs[0].match!.recheck, (await search()).run?.matched, asked.includes('match')], [false, 0, false]);
+  const again = (await jobs.view(id)).check!;
+  assert.deepEqual([again.from, again.keywords.map(({ word }) => word)], ['words', ['Data Engineering', 'Python', 'SQL']]);
+});
+test('approved documents download as PDF, and the sent one stays the same', async t => {
+  const word = fakeWord(), { dir, workspace, jobs, search } = await setup(t, { env: { pdf: word.options } });
+  const id = (await search()).jobs[0].id, app = await createWorkspaceApp({ dir, service: workspace, jobs: () => jobs });
+  try {
+    const cookie = (await fetch(app.launchUrl, { redirect: 'manual' })).headers.get('set-cookie')!.split(';')[0], get = (path: string) => fetch(`${app.origin}/api${path}`, { headers: { cookie } });
+    const draft = jobs.detail(id).draft!, early = await get(`/drafts/${draft.id}/cv.pdf`);
+    assert.deepEqual([early.status, (await early.json() as { error: string }).error, jobs.snapshot().pdfReady], [409, 'Check and approve these documents before downloading them.', true]);
+    assert.equal((await fetch(`${app.origin}/api/drafts/${draft.id}/cv.pdf`)).status, 401);
+    jobs.approveDraft(draft.id, { revision: 0 });
+    const file = await get(`/drafts/${draft.id}/cv.pdf`), first = Buffer.from(await file.arrayBuffer());
+    assert.deepEqual([file.status, file.headers.get('content-type'), file.headers.get('content-disposition')?.split(';')[1]], [200, 'application/pdf', ' filename="Lena Winter - Muster Daten GmbH - CV.pdf"']);
+    assert.equal((await jobs.view(id)).check!.pdf, undefined);
+    assert.equal((await get(`/drafts/${draft.id}/letter.pdf`)).status, 200);
+    assert.deepEqual((await jobs.view(id)).check!.pdf, { cvPages: 2, letterPages: 2 });
+    jobs.updateJob(id, { stage: 'applied' });
+    // A newer version must not push out the one that was sent, and Word is not needed again for it.
+    await jobs.requestDraft(id, {}); await jobs.settled();
+    const next = jobs.approveDraft(jobs.detail(id).draft!.id, { revision: 0 });
+    await jobs.download(next.id, 'cv', 'pdf');
+    word.state.installed = false;
+    assert.ok(first.equals((await jobs.download(draft.id, 'cv', 'pdf')).file));
+    const absent = await get(`/drafts/${next.id}/letter.pdf`);
+    assert.equal(absent.status, 409);
+    assert.match((await absent.json() as { error: string }).error, /Word is not installed/);
+  } finally { await app.close(); }
+});
 test('the job API follows the contract inside the private session', async t => {
   const { dir, workspace, jobs, site } = await setup(t);
   const app = await createWorkspaceApp({ dir, service: workspace, jobs: () => jobs });
@@ -305,8 +347,10 @@ test('the job API follows the contract inside the private session', async t => {
     await read(request('/jobs/search', 'POST', {}), 202); await jobs.settled();
     const snapshot = await read<JobsSnapshot>(request('/jobs'));
     assert.deepEqual([snapshot.run?.status, snapshot.jobs.length, snapshot.adzunaReady], ['completed', 1, false]);
+    assert.equal(snapshot.pdfReady, false);
     const [job] = snapshot.jobs;
     const detail = await read<JobDetail>(request(`/jobs/${job.id}`));
+    assert.equal(detail.check?.keywords[0].word, 'Python');
     assert.equal(Object.values(detail.facts).some(item => item.label === 'Skills'), true);
     await read(request(`/jobs/${randomUUID()}`), 404); await read(request('/jobs/..%2f'), 404);
     assert.equal((await read<Job>(request(`/jobs/${job.id}`, 'PATCH', { stage: 'saved' }))).stage, 'saved');

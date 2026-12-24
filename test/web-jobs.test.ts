@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { Fact, SearchTrack } from '../src/domain.ts';
-import { defaultSettings, type Company, type DraftIssue, type JobSummary, type SearchRun } from '../src/jobs/types.ts';
-import { ago, beforeKey, clearForm, contactDetails, dayOf, dueJobs, dueState, eventText, findSources, groupState, hasApplied, hasOldChecks, hasTyped, jobAge, keySites, leftOut, nextDate, placeIssues, runNotes, runResult, scoutShares, searchJobs, searchLinks, searchSites, showForm, sourceRows, sourceState, textCheck, webUrl, type JobForms } from '../web/jobs.ts';
+import { defaultSettings, type Company, type DraftIssue, type JobSummary, type KeywordCheck, type SearchRun } from '../src/jobs/types.ts';
+import { ago, beforeKey, checkResult, clearForm, contactDetails, dayOf, downloadName, dueJobs, dueState, eventText, findSources, groupState, hasApplied, hasOldChecks, hasTyped, jobAge, keySites, keywordChange, keywordGroups, leftOut, nextDate, pdfPages, placeIssues, runNotes, runResult, scoutShares, searchJobs, searchLinks, searchSites, showForm, sourceRows, sourceState, textCheck, webUrl, type JobForms } from '../web/jobs.ts';
 import { keySaved, keysSaved } from '../web/keys.ts';
 import { afterSave } from '../web/useJobs.ts';
 
@@ -236,4 +236,42 @@ test('issues without a visible sentence are not lost', () => {
   const placed = placeIssues([issue('letter:0'), issue('letter:9'), issue('cv:4')], ['letter:0', 'cv:4']);
   assert.equal(placed.at('letter:0').length, 1);
   assert.deepEqual(placed.elsewhere.map(({ where }) => where), ['letter:9']);
+});
+
+const keyword = (word: string, before: boolean, after?: boolean, factIds: string[] = [], importance: 'must' | 'nice' = 'must'): KeywordCheck => ({ word, importance, before, ...after === undefined ? {} : { after }, factIds });
+
+test('the CV check starts with plain counts and never a score', () => {
+  const result = (keywords: KeywordCheck[], from: 'match' | 'words' = 'match') => checkResult({ keywords, from });
+  assert.equal(result([...Array.from({ length: 8 }, (_, i) => keyword(`a${i}`, true, true)), ...Array.from({ length: 3 }, (_, i) => keyword(`b${i}`, false, true, ['f'])), ...Array.from({ length: 3 }, (_, i) => keyword(`c${i}`, false, false))]), '11 of 14 keywords are in your CV for this job, 3 more than before.');
+  assert.equal(result([keyword('SQL', true), keyword('Docker', false)]), '1 of 2 keywords is in your CV.');
+  // One word won and one lost is no gain, and a loss is said openly.
+  assert.equal(result([keyword('SQL', true, false), keyword('Docker', false, true, ['f'])]), '1 of 2 keywords is in your CV for this job, as many as before.');
+  assert.equal(result([keyword('SQL', true, false), keyword('Git', true, true), keyword('R', true, true)]), '2 of 3 keywords are in your CV for this job, 1 fewer than before.');
+  assert.equal(result([]), 'The posting names no clear keywords.');
+  assert.match(result([], 'words'), /found no skill words it knows/);
+  assert.doesNotMatch(readFileSync(new URL('../web/components/CvCheck.tsx', import.meta.url), 'utf8'), /\bATS\b|% match|percent/i);
+});
+
+test('a keyword without proof is never something to add, and new words without proof are shown', () => {
+  const keywords = [keyword('Git', true, true, ['f'], 'nice'), keyword('SQL', true, true), keyword('Airflow', false, true), keyword('Docker', false, false, ['f'], 'nice'), keyword('Python', true, false, ['f']), keyword('Kafka', false, false), keyword('scikit-learn', false, true, ['f'], 'nice')];
+  const groups = keywordGroups(keywords), words = Object.fromEntries(Object.entries(groups).map(([name, list]) => [name, list.map(({ word }) => word)]));
+  assert.deepEqual(words, { unproven: ['Airflow'], worth: ['Python', 'Docker'], onlyIfTrue: ['Kafka'], found: ['scikit-learn', 'SQL', 'Git'] });
+  assert.equal(Object.values(groups).flat().length, keywords.length);
+  assert.deepEqual(keywords.map(keywordChange), ['', '', 'new', '', 'removed for this job', '', 'new']);
+  // Without a draft there is no before and after. A word of the imported CV is the user's own.
+  const plain = keywordGroups([keyword('SQL', true), keyword('Docker', false, undefined, ['f'])]);
+  assert.deepEqual([plain.unproven.length, plain.found.map(keywordChange), plain.worth.map(keywordChange)], [0, [''], ['']]);
+});
+
+test('the pages of the PDF are named, and a long letter is said', () => {
+  assert.equal(pdfPages({ cvPages: 2, letterPages: 1 }), 'Your PDF: CV 2 pages, letter 1 page.');
+  assert.match(pdfPages({ cvPages: 1, letterPages: 2 }), /CV 1 page, letter 2 pages\. A letter should fit on one page/);
+  assert.deepEqual([pdfPages({ cvPages: 2, letterPages: 0 }), pdfPages({ cvPages: 0, letterPages: 0 })], ['Your PDF: CV 2 pages.', '']);
+});
+
+test('a PDF is saved under the name the server gave', () => {
+  assert.equal(downloadName(`attachment; filename="Mina - Koeln - CV.pdf"; filename*=UTF-8''Mina%20-%20K%C3%B6ln%20%28Nord%29%20-%20CV.pdf`, 'CV.pdf'), 'Mina - Köln (Nord) - CV.pdf');
+  assert.equal(downloadName('attachment; filename="Mina - CV.pdf"', 'CV.pdf'), 'Mina - CV.pdf');
+  assert.equal(downloadName(`attachment; filename="Mina - CV.pdf"; filename*=UTF-8''%E0%A4%A`, 'CV.pdf'), 'Mina - CV.pdf');
+  assert.deepEqual([downloadName(null, 'CV.pdf'), downloadName('attachment', 'CV.pdf')], ['CV.pdf', 'CV.pdf']);
 });

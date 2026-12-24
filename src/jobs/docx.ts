@@ -201,6 +201,9 @@ export function shareableLine(text: string) {
   return rest === text && !isContact(text) || rest.replaceAll('[removed]', '').split(/\s+/).filter(word => /\p{L}{2}/u.test(word)).length >= 4 ? rest : '';
 }
 
+/** Whether an e-mail address stands in the text as words, not only behind a link. */
+export const hasEmail = (text: string) => [...text.matchAll(email)].length > 0;
+
 // ---- Which lines may change ----
 
 // Older Word files store a Symbol bullet as a private-use character. A typed number needs its dot, so "2 projects" is safe.
@@ -301,6 +304,45 @@ async function open(buffer: Buffer) {
 /** Every paragraph of the CV in document order; `index` addresses it in `applyCvEdits`. */
 export async function cvParagraphs(buffer: Buffer): Promise<CvParagraph[]> {
   return (await open(buffer)).paragraphs.map(({ index, text, editable, private: hidden }) => ({ index, text: editable ? text.trim().split('\n').map(line => line.replace(lineMark, '')).join('\n') : text.trim(), editable, ...(hidden ? { private: true } : {}) }));
+}
+
+/** How the file is built, as far as it decides whether a hiring program can read it. */
+export type CvStructure = { lines: string[]; margins: string; textBoxes: string; pictures: number; columns: number; tableShare: number };
+export async function cvStructure(buffer: Buffer): Promise<CvStructure> {
+  await inspectDocx(buffer);
+  const zip = await yauzl.fromBufferPromise(buffer), lines: string[] = [];
+  let margins = '', textBoxes = '', pictures = 0, columns = 1, inTables = 0;
+  for await (const entry of zip.eachEntry()) {
+    const main = entry.fileName === 'word/document.xml';
+    if (!main && !/^word\/(?:header|footer)\d*\.xml$/.test(entry.fileName)) continue;
+    const xml = await streamText(await zip.openReadStreamPromise(entry));
+    let doc: Xml; try { doc = parse(xml); } catch (error) { if (main) throw error; continue; }
+    // Parents come before their children, so one pass is enough however deep the parts are nested.
+    type Place = { copy: boolean; box: boolean; table: boolean; paragraph?: XmlNode };
+    const places = new Map<XmlNode, Place>(), texts = new Map<XmlNode, string>(), top: Place = { copy: false, box: false, table: false };
+    for (const node of doc.nodes) {
+      const outer = node.parent ? places.get(node.parent)! : top, line = node.name === 'w:p';
+      const here: Place = {
+        // Word stores a text box twice; the second copy is for old programs.
+        copy: outer.copy || ['mc:Fallback', 'w:del', 'w:moveFrom'].includes(node.name), box: outer.box || node.name === 'w:txbxContent',
+        table: outer.table || node.name === 'w:tr' && node.children.filter(item => item.name === 'w:tc').length > 1, paragraph: line ? node : outer.paragraph,
+      };
+      places.set(node, here);
+      if (here.copy) continue;
+      if (line) texts.set(node, '');
+      else if (here.paragraph && node.parent?.name === 'w:r' && (node.name === 'w:t' || node.name in runText)) texts.set(here.paragraph, texts.get(here.paragraph)! + nodeText(doc, node));
+      else if (main && (node.name === 'pic:pic' || node.name === 'v:imagedata')) pictures++;
+      else if (main && node.name === 'w:cols') columns = Math.max(columns, Number(attribute(doc, node, 'num')) || 1, node.children.filter(item => item.name === 'w:col').length);
+    }
+    for (const [node, text] of texts) {
+      const line = text.trim(), place = places.get(node)!;
+      if (!line) continue;
+      if (!main) { margins += `${line}\n`; continue; }
+      if (place.box) textBoxes += `${line}\n`; else if (place.table) inTables += line.length;
+      lines.push(line);
+    }
+  }
+  return { lines, margins, textBoxes, pictures, columns, tableShare: inTables / Math.max(1, lines.reduce((sum, line) => sum + line.length, 0)) };
 }
 
 const squash = (value: string) => value.replace(/\s+/g, ' ').trim();

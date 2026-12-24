@@ -27,6 +27,7 @@ cat > "$build/Karva.app/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>NSAppleEventsUsageDescription</key><string>Karva uses Microsoft Word to save your approved CV and cover letter as PDF files.</string>
   <key>KarvaRepository</key><string>${repository//&/&amp;}</string>
   <key>KarvaNode</key><string>${node_path//&/&amp;}</string>
 </dict></plist>

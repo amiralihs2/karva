@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { crc32, deflateRawSync } from 'node:zlib';
+import { crc32 } from 'node:zlib';
 import yauzl from 'yauzl';
 import mammoth from 'mammoth';
 import type { Ask } from '../src/ai.ts';
@@ -12,27 +12,10 @@ import { applyCvEdits, cvParagraphs, isContact, letterDocx, periods, redactConta
 import { builtinPrompts } from '../src/jobs/prompts.ts';
 import { checkerOutputSchema, promptInputSchema, type CvEdit, type Draft, type Job, type WriterOutput } from '../src/jobs/types.ts';
 import { sendableFacts, writeDraft } from '../src/jobs/writer.ts';
+import { zip } from './zip.ts';
 
 // ---- Fixtures: every person, company and number here is invented. ----
 
-/** A second, independent ZIP writer, so the one under test is never its own proof. Mixes stored and compressed parts. */
-function zip(files: Record<string, string | Buffer>) {
-  const local: Buffer[] = [], central: Buffer[] = [];
-  let offset = 0;
-  Object.entries(files).forEach(([name, content], index) => {
-    const raw = Buffer.from(content), packed = index % 2 ? raw : deflateRawSync(raw), label = Buffer.from(name);
-    const fields = Buffer.alloc(26);
-    [[20, 0], [0x0800, 2], [index % 2 ? 0 : 8, 4], [0x6000, 6], [0x5921, 8], [label.length, 22]].forEach(([value, at]) => fields.writeUInt16LE(value, at));
-    fields.writeUInt32LE(crc32(raw), 10); fields.writeUInt32LE(packed.length, 14); fields.writeUInt32LE(raw.length, 18);
-    const tail = Buffer.alloc(14); tail.writeUInt32LE(offset, 10);
-    local.push(Buffer.from('PK\x03\x04', 'latin1'), fields, label, packed);
-    central.push(Buffer.from('PK\x01\x02\x14\x00', 'latin1'), fields, tail, label);
-    offset += 30 + label.length + packed.length;
-  });
-  const directory = Buffer.concat(central), end = Buffer.alloc(22), count = Object.keys(files).length;
-  end.write('PK\x05\x06', 'latin1'); end.writeUInt16LE(count, 8); end.writeUInt16LE(count, 10); end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...local, directory, end]);
-}
 async function unzip(buffer: Buffer) {
   const parts: Record<string, Buffer> = {}, file = await yauzl.fromBufferPromise(buffer);
   for await (const entry of file.eachEntry()) {
@@ -452,6 +435,15 @@ test('a clean draft needs one writer and one checker request without private con
   assert.equal(calls[0].system.match(/<\/style_wishes>/g)?.length, 2, 'a saved prompt cannot close its own block');
   assert.ok(calls[0].system.indexOf('FIXED RULES') < calls[0].system.indexOf('Say that I led') && calls[0].system.trimEnd().endsWith('Every statement about the applicant needs a fact.'));
   assert.deepEqual(sendableFacts(facts).map(item => item.id), ['name', 'msc', 'bsc', 'job', 'thesis', 'skills', 'lang']);
+});
+
+test('the writer gets the proven keywords of the posting and is not offered the others', async () => {
+  const { ask, calls } = fakeAsk(output(), { issues: [] });
+  const posting = { ...job, description: 'You know SQL, Tableau and Python.', match: { keywords: ['SQL', 'Tableau', 'Python'].map(word => ({ word, importance: 'must' })) } } as unknown as Job;
+  await write(ask, { job: { ...posting, match: { ...posting.match!, requirements: [] } } });
+  const { provenKeywords } = JSON.parse(calls[0].prompt) as { provenKeywords: { word: string; factIds: string[]; inCv: boolean }[] };
+  assert.ok(provenKeywords.length && provenKeywords.every(({ word, factIds, inCv }) => word !== 'Tableau' && factIds.length && inCv), JSON.stringify(provenKeywords));
+  assert.match(calls[0].system, /provenKeywords lists words of the posting that the named facts prove/);
 });
 
 test('a fact loses its contact details but keeps the work, and private facts stay here', () => {

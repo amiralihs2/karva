@@ -1,6 +1,7 @@
 import type { Ask } from '../ai.ts';
 import { AppError, type Fact } from '../domain.ts';
 import { checkDraft, unconfirmed } from './claims.ts';
+import { provenKeywords } from './cvcheck.ts';
 import { isContact, permitLabel, redactContact, shareableLine, type CvParagraph } from './docx.ts';
 import { checkerOutputSchema, writerOutputSchema, type Draft, type DraftIssue, type Job, type Language, type PromptKind, type WriterOutput, type WritingPrompt } from './types.ts';
 
@@ -62,6 +63,7 @@ CV
 - action "remove": only for a line that does not help this job. text is "". Remove at most a few lines, never more than a third of the editable ones.
 - One change per line. Do not return lines that stay the same. reason tells the applicant in one short, simple English sentence why the change helps.
 - Do not copy phrases from the posting and present them as experience.
+- provenKeywords lists words of the posting that the named facts prove. Where you rewrite a line about the same thing, use the posting's own spelling of the word (for example "Power BI", not "BI tool"), so that recruiters and hiring programs find it. Words with inCv false matter most. Use a word only where the sentence stays true and natural in ${language}, at most once or twice in the CV, and cite its fact. Never add lists of keywords, and never use a skill word of the posting that is neither in provenKeywords nor in the facts.
 
 LETTER
 - It must fit on one A4 page: 250 to 330 words in all paragraphs together, in 4 or 5 paragraphs. Fewer words are fine when the facts are few.
@@ -153,7 +155,8 @@ export async function writeDraft(ask: Ask, options: {
   const cvLines = paragraphs.filter(item => !item.private && (item.editable || item.index >= start)).map(item => ({ paragraph: item.index, editable: item.editable, text: item.editable ? item.text : shareableLine(own ? item.text.replace(own, '[removed]') : item.text) })).filter(item => item.text);
   const posting = { title: job.title, company: job.company, location: job.location, description: job.description.slice(0, maxPosting) };
   const checked = job.match?.requirements.map(item => ({ requirement: item.requirement, importance: item.importance, status: item.status, factIds: item.factIds.filter(id => sendable.has(id)) }));
-  const input = { language, facts: known, job: posting, ...(checked?.length ? { requirementsAlreadyCompared: checked } : {}), cvLines };
+  const proven = provenKeywords(job, known, options.paragraphs);
+  const input = { language, facts: known, job: posting, ...(proven.length ? { provenKeywords: proven } : {}), ...(checked?.length ? { requirementsAlreadyCompared: checked } : {}), cvLines };
   const system = writerSystem(options.prompts, language);
 
   const write = async (extra: object = {}) => tidy((await ask({ schema: writerOutputSchema, system, prompt: JSON.stringify({ ...input, ...extra }), signal })).value, paragraphs, facts);

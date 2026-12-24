@@ -12,7 +12,9 @@ const jobSchema: z.ZodType<Job> = z.object({
   id: z.uuid(), key: z.string(), source: z.string(), sourceId: z.string(), url: z.union([webUrl, z.literal('')]), title: z.string(), company: z.string(), location: z.string(), remote: z.boolean(),
   description: z.string(), postedAt: z.string().optional(), foundAt: z.string(), lastSeenAt: z.string(), companyId: z.string().optional(), closesAt: z.string().optional(),
   alsoOn: z.array(z.object({ source: z.string(), url: webUrl })), trackIds: z.array(z.string()), relevance: z.number(),
-  match: matchOutputSchema.omit({ jobId: true }).extend({ score: z.number(), verdict: z.enum(['apply', 'maybe', 'skip']), profileKey: z.string(), model: z.string(), at: z.string(), dropped: z.number().optional() }).optional(),
+  match: matchOutputSchema.omit({ jobId: true }).extend({ score: z.number(), verdict: z.enum(['apply', 'maybe', 'skip']), profileKey: z.string(), model: z.string(), at: z.string(), dropped: z.number().optional(),
+    // Checks from before Karva asked for keywords stay valid without them.
+    keywords: matchOutputSchema.shape.keywords.optional() }).optional(),
   matchError: z.string().optional(), ownText: z.boolean().optional(), stage: z.enum(stages), notes: z.string(), nextAction: z.string(), nextActionAt: z.string().optional(), appliedAt: z.string().optional(),
   history: z.array(z.object({ at: z.string(), message: z.string() })),
 });
