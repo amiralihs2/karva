@@ -1,6 +1,6 @@
 import type { Fact, SearchTrack, Workspace } from '../src/domain.ts';
 import { cleanValue, setupProgress, trackNames } from '../src/facts.ts';
-import type { BoardProvider, DraftIssue, JobSummary, Match, PipelineStep, SearchRun, Stage } from '../src/jobs/types.ts';
+import type { BoardProvider, Company, DraftIssue, Job, JobsSnapshot, JobSummary, Match, PipelineStep, SearchRun, Stage } from '../src/jobs/types.ts';
 
 // Pure helpers for the job screens. Only types come from src/jobs/types.ts, so its schemas stay out of the web bundle.
 
@@ -8,8 +8,13 @@ export const stageLabels: Record<Stage, string> = { new: 'New', saved: 'Saved', 
 export const applicationStages: Stage[] = ['saved', 'preparing', 'applied', 'interview', 'offer', 'rejected', 'withdrawn'];
 export const verdictBadges = { apply: ['Apply', 'approved'], maybe: ['Maybe', 'draft'], skip: ['Skip', ''] } as const;
 export const providerNames: Record<BoardProvider, string> = { greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', personio: 'Personio', smartrecruiters: 'SmartRecruiters', recruitee: 'Recruitee' };
-const sourceNames: Record<string, string> = { arbeitnow: 'Arbeitnow', himalayas: 'Himalayas', adzuna: 'Adzuna', companies: 'Company career pages', user: 'Added by you', manual: 'Added by you', ...providerNames };
+const sourceNames: Record<string, string> = { arbeitnow: 'Arbeitnow', himalayas: 'Himalayas', adzuna: 'Adzuna', jooble: 'Jooble', companies: 'Company career pages', user: 'Added by you', manual: 'Added by you', ...providerNames };
 export const sourceName = (source: string) => sourceNames[source.toLowerCase()] ?? source;
+/** The first history line of a job from a fixed career site says which site it was. */
+export function eventText(message: string, job: Pick<Job, 'companyId'>, companies: Company[]) {
+  const feed = message === 'Found on the company’s career page.' && companies.find(company => company.provider === 'feed' && company.id === job.companyId);
+  return feed ? `Found on the career page of ${feed.name}.` : message;
+}
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count.toLocaleString('en-GB')} ${count === 1 ? one : many}`;
 export { plural as counted };
@@ -101,21 +106,73 @@ export function searchSetup(workspace: Workspace) {
 }
 
 const typeWords: Partial<Record<SearchTrack['employmentTypes'][number], string>> = { Internship: 'Praktikum', 'Working student': 'Werkstudent', PhD: 'PhD' };
+const germanCities: Record<string, string> = { munich: 'München', cologne: 'Köln', nuremberg: 'Nürnberg', hanover: 'Hannover', brunswick: 'Braunschweig' };
+/** lastDay: the address itself asks for the last 24 hours. XING documents no such setting. */
+export const searchSites = [
+  { id: 'linkedin', name: 'LinkedIn', lastDay: true }, { id: 'agency', name: 'Arbeitsagentur', lastDay: true }, { id: 'indeed', name: 'Indeed', lastDay: true },
+  { id: 'stepstone', name: 'StepStone', lastDay: true }, { id: 'xing', name: 'XING', lastDay: false },
+] as const;
 /** Public search pages the user opens in the browser. Karva never reads them. */
-export function searchLinks(track: SearchTrack) {
-  const { name, german } = trackNames(track);
+export function searchLinks(track: SearchTrack): Record<(typeof searchSites)[number]['id'], string> {
+  const { name, german } = trackNames(track), title = german ?? name;
   const types = track.employmentTypes.includes('Job') ? [] : track.employmentTypes.flatMap(type => typeWords[type] ?? []);
-  // Both sites take one place per search; several places become all of Germany.
+  const either = types.length ? ` (${types.join(' OR ')})` : '';
+  // StepStone and XING know no OR, so only a single type of job narrows the search there.
+  const words = types.length === 1 && !title.toLowerCase().includes(types[0].toLowerCase()) ? `${types[0]} ${title}` : title;
+  // The sites take one place per search; several places become all of Germany.
   const place = track.locations.length === 1 && !/^(remote|germany|deutschland)$/i.test(track.locations[0].trim()) ? track.locations[0].trim() : undefined;
-  const linkedin = new URL('https://www.linkedin.com/jobs/search/');
-  linkedin.search = new URLSearchParams({ keywords: types.length ? `${name} (${types.join(' OR ')})` : name, location: place ? `${place}, Germany` : 'Germany', f_TPR: 'r86400', sortBy: 'DD' }).toString();
-  const agency = new URL('https://www.arbeitsagentur.de/jobsuche/suche');
-  agency.search = new URLSearchParams({ angebotsart: '1', was: german ?? name, ...place ? { wo: place } : {}, veroeffentlichtseit: '1' }).toString();
-  return { linkedin: linkedin.href, agency: agency.href };
+  const city = place && (germanCities[place.toLowerCase()] ?? place);
+  const link = (address: string, query: Record<string, string>) => { const url = new URL(address); url.search = new URLSearchParams(query).toString(); return url.href; };
+  const path = (text: string) => encodeURIComponent(text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, ''));
+  return {
+    linkedin: link('https://www.linkedin.com/jobs/search/', { keywords: `${name}${either}`, location: place ? `${place}, Germany` : 'Germany', f_TPR: 'r86400', sortBy: 'DD' }),
+    agency: link('https://www.arbeitsagentur.de/jobsuche/suche', { angebotsart: '1', was: title, ...city ? { wo: city, umkreis: '25' } : {}, veroeffentlichtseit: '1' }),
+    indeed: link('https://de.indeed.com/jobs', { q: `${title}${types.some(type => title.toLowerCase().includes(type.toLowerCase())) ? '' : either}`, ...city ? { l: city, radius: '25' } : {}, fromage: '1', sort: 'date' }),
+    stepstone: link(`https://www.stepstone.de/jobs/${path(words)}${city ? `/in-${path(city)}` : ''}`, { ...city ? { radius: '30' } : {}, ag: 'age_1' }),
+    xing: link('https://www.xing.com/jobs/search', { keywords: words, ...city ? { location: city, radius: '20' } : {} }),
+  };
 }
 
 export const isBoard = (source: string): source is BoardProvider => Object.hasOwn(providerNames, source);
 
+export const sourceGroups = ['platform', 'company', 'research', 'health', 'own'] as const;
+export type SourceGroup = typeof sourceGroups[number];
+export const groupNames: Record<SourceGroup, string> = { platform: 'Job sites', company: 'Big companies and start-ups', research: 'Universities and research', health: 'Health and AI', own: 'Your own' };
+/** Job sites Karva asks directly. They are switched in the settings, not in the company list. */
+export const jobSites = [{ key: 'arbeitnow', name: 'Arbeitnow' }, { key: 'himalayas', name: 'Himalayas (remote jobs)' }, { key: 'adzuna', name: 'Adzuna' }, { key: 'jooble', name: 'Jooble' }] as const;
+export type JobSite = typeof jobSites[number]['key'];
+export type SourceRow = {
+  id: string; name: string; group: SourceGroup; enabled: boolean; site?: JobSite; company?: Company; needsKey?: boolean;
+  openJobs?: number; checkedAt?: string; error?: string; pausedUntil?: string;
+};
+const groupOf = (company: Company): SourceGroup => company.provider === 'feed' || company.origin === 'starter' ? company.group ?? 'company' : 'own';
+const clockFormat = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
+const paused = (row: SourceRow, now: Date) => !!row.pausedUntil && Date.parse(row.pausedUntil) > now.getTime();
+const troubled = (row: SourceRow, now: Date) => paused(row, now) || !!row.error;
+
+/** Everything Karva can read, as one list. Sources with a problem come first in their group, then by name. */
+export function sourceRows({ settings, companies, run, adzunaReady, joobleReady }: Pick<JobsSnapshot, 'settings' | 'companies' | 'run' | 'adzunaReady' | 'joobleReady'>, now = new Date()): SourceRow[] {
+  const sites = jobSites.map(({ key, name }): SourceRow => {
+    const report = run?.sources.find(source => source.source === key), needsKey = key === 'adzuna' ? !adzunaReady : key === 'jooble' && !joobleReady;
+    return { id: key, name, group: 'platform', site: key, needsKey, enabled: !needsKey && settings.sources[key] !== false, ...report && !needsKey ? { checkedAt: run!.finishedAt ?? run!.startedAt, ...report.error || report.status === 'failed' ? { error: report.error ?? 'Did not answer.' } : {} } : {} };
+  });
+  return [...sites, ...companies.map((company): SourceRow => ({ id: company.id, name: company.name, group: groupOf(company), company, enabled: company.enabled, openJobs: company.openJobs, checkedAt: company.checkedAt, error: company.error, pausedUntil: company.pausedUntil }))]
+    .sort((a, b) => Number(troubled(b, now)) - Number(troubled(a, now)) || a.name.localeCompare(b.name, 'de', { numeric: true }));
+}
+export const findSources = (rows: SourceRow[], text: string) => { const words = text.toLowerCase().split(/\s+/).filter(Boolean); return rows.filter(row => words.every(word => row.name.toLowerCase().includes(word))); };
+export function sourceState(row: SourceRow, now = new Date()): { text: string; problem?: string } {
+  if (row.needsKey) return { text: 'Needs a free key' };
+  if (!row.enabled) return { text: 'Off' };
+  const checked = row.checkedAt ? ago(row.checkedAt, now) : '';
+  if (paused(row, now)) return { text: `Paused until ${dayOf(row.pausedUntil!) === today(now) ? clockFormat.format(new Date(row.pausedUntil!)) : dayFormat.format(new Date(row.pausedUntil!))}`, problem: row.error ?? 'The site refused Karva, so Karva leaves it alone for now.' };
+  if (row.error) return { text: `Failed ${checked}`.trim(), problem: row.error };
+  // A fixed career site is often read only in part, so its number is not the number of all open jobs. A job site without a report was simply not due.
+  return { text: [row.openJobs === undefined ? '' : plural(row.openJobs, row.company?.provider === 'feed' ? 'job' : 'open job'), checked].filter(Boolean).join(' · ') || (row.site ? 'On' : 'Not read yet') };
+}
+export function groupState(rows: SourceRow[], now = new Date()) {
+  const on = rows.filter(row => row.enabled), open = on.reduce((sum, row) => sum + (row.openJobs ?? 0), 0), last = on.map(row => row.checkedAt ?? '').sort().at(-1);
+  return { on: on.length, problems: on.filter(row => troubled(row, now)).length, text: [`${on.length} of ${rows.length} on`, open ? plural(open, 'job') : '', last ? `checked ${ago(last, now)}` : ''].filter(Boolean).join(' · ') };
+}
 const emailPattern = /[^\s@<>()|,;:]+@[^\s@<>()|,;:]+\.[a-z]{2,}/i, phonePattern = /\+?\(?\d[\d\s()/.-]{6,}\d/;
 const nameLabel = /\bname\b/i, phoneLabel = /phone|mobile|telefon|handy|\btel\b|contact|kontakt/i, fullName = /^\p{Lu}[\p{L}'’.-]+(?: \p{L}[\p{L}'’.-]*){1,4}$/u;
 /** Name, e-mail and phone from the accepted facts, for copying into an application form. */

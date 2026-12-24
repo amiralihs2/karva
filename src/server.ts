@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { AppError, type UpdateStatus } from './domain.ts';
 import { prepareDataDir } from './storage.ts';
 import { suppliedCv, suppliedCvPreview, maxCvBytes } from './documents.ts';
-import { JobService } from './jobs/service.ts';
+import { JobService, loadSourceKeys, usableJoobleKey } from './jobs/service.ts';
 import type { Updater } from './update.ts';
 import { WorkspaceService } from './workspace.ts';
 import { authorizationUrl, callbackCode, completeAuthorization, hostId, loadCredentials, newAttempt, type AuthorizationAttempt } from './siwc.ts';
@@ -35,6 +35,7 @@ async function jobRoutes(jobs: JobService, request: IncomingMessage, response: S
   if (route === 'POST /jobs/search') { reply(response, 202, await jobs.startSearch('user')); return true; }
   if (route === 'POST /jobs/search/cancel') { jobs.cancelSearch(); reply(response, 202, {}); return true; }
   if (route === 'PATCH /jobs/settings') { reply(response, 200, jobs.updateSettings(await body())); return true; }
+  if (route === 'PUT /jobs/keys') { reply(response, 200, await jobs.saveKeys(await body())); return true; }
   if (route === 'POST /companies') { reply(response, 201, await jobs.addCompany(await body())); return true; }
   if (route === 'POST /prompts') { reply(response, 201, jobs.addPrompt(await body())); return true; }
   const item = /^(GET|POST|PATCH|DELETE) \/(jobs|drafts|companies|leads|prompts)\/([a-z0-9-]{1,60})(?:\/(match|draft|approve|default|cv\.docx|letter\.docx))?$/.exec(route);
@@ -73,7 +74,7 @@ export async function createWorkspaceApp(options: { dir: string; port?: number; 
   const dir = await prepareDataDir(options.dir);
   const service = options.service ?? new WorkspaceService(dir);
   const adzuna = { appId: process.env.JOB_AGENT_ADZUNA_APP_ID ?? '', appKey: process.env.JOB_AGENT_ADZUNA_APP_KEY ?? '' };
-  const jobs = options.jobs?.(service) ?? new JobService(service, adzuna.appId && adzuna.appKey ? { adzuna } : {});
+  const jobs = options.jobs?.(service) ?? new JobService(service, { ...(adzuna.appId && adzuna.appKey ? { adzuna } : {}), jooble: usableJoobleKey(process.env.JOB_AGENT_JOOBLE_KEY), keys: await loadSourceKeys(dir) });
   const updater = options.updater?.(service);
   jobs.updating = () => !!updater?.installing;
   const launchSecret = randomBytes(32).toString('base64url');

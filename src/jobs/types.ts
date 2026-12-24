@@ -7,8 +7,14 @@ export const boardProviders = ['greenhouse', 'lever', 'ashby', 'personio', 'smar
 export type BoardProvider = typeof boardProviders[number];
 export const slugPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/;
 export type Company = {
-  id: string; name: string; provider: BoardProvider; slug: string; origin: 'starter' | 'scout' | 'user';
+  id: string; name: string;
+  /** 'feed' is one of the fixed career sites in feeds/registry.ts; its slug is the feed id. */
+  provider: BoardProvider | 'feed'; slug: string; origin: 'starter' | 'scout' | 'user'; group?: 'company' | 'research' | 'health' | 'platform';
   enabled: boolean; checkedAt?: string; openJobs?: number; error?: string;
+  /** The site refused a request; Karva leaves it alone until then. */
+  pausedUntil?: string;
+  /** Which search tracks the last reading was for; after a change a feed is read again sooner. */
+  checkedFor?: string;
 };
 
 /** One posting exactly as a source returned it, reduced to plain text. */
@@ -146,10 +152,10 @@ export const settingsSchema = z.object({
   /** How many postings the matcher may read per day, and how many top matches get documents per day. */
   matchesPerDay: z.number().int().min(0).max(100), draftsPerDay: z.number().int().min(0).max(10),
   scoutDaily: z.boolean(), maxAgeDays: z.number().int().min(1).max(60),
-  sources: z.object({ arbeitnow: z.boolean(), himalayas: z.boolean(), adzuna: z.boolean(), companies: z.boolean() }),
+  sources: z.object({ arbeitnow: z.boolean(), himalayas: z.boolean(), adzuna: z.boolean(), jooble: z.boolean().default(true), companies: z.boolean() }),
 });
 export type JobSettings = z.infer<typeof settingsSchema>;
-export const defaultSettings: JobSettings = { automatic: false, matchesPerDay: 30, draftsPerDay: 3, scoutDaily: true, maxAgeDays: 21, sources: { arbeitnow: true, himalayas: true, adzuna: true, companies: true } };
+export const defaultSettings: JobSettings = { automatic: false, matchesPerDay: 30, draftsPerDay: 3, scoutDaily: true, maxAgeDays: 21, sources: { arbeitnow: true, himalayas: true, adzuna: true, jooble: true, companies: true } };
 
 export type PipelineStep = 'collect' | 'filter' | 'scout' | 'match' | 'write';
 export type SearchRun = {
@@ -160,11 +166,14 @@ export type SearchRun = {
   /** Why ChatGPT stopped before all work was done; shown openly, not only in the notes, until ChatGPT answers again or the user reconnects it. */
   aiStopped?: string;
 };
+/** What the user may enter in Settings; an empty text removes the key. Keys never come back from the server. */
+export type SourceKeysInput = { adzunaAppId?: string; adzunaAppKey?: string; joobleKey?: string };
+export type SourceKeysReady = { adzunaReady: boolean; joobleReady: boolean };
 export type JobsSnapshot = {
   jobs: JobSummary[]; run?: SearchRun; settings: JobSettings; companies: Company[]; leads: Lead[]; prompts: WritingPrompt[];
   /** Work in progress for single jobs, by job id. */
   working: Record<string, 'matching' | 'writing'>;
-  usedToday: { matches: number; drafts: number }; adzunaReady: boolean;
+  usedToday: { matches: number; drafts: number }; adzunaReady: boolean; joobleReady?: boolean;
   /** Why searching is impossible right now, in words for the user. */
   blocked?: string; nextSearchAt?: string;
 };

@@ -8,7 +8,7 @@ import type { JobsController } from '../useJobs.ts';
 import { focusSoon, Notice } from './Primitives.tsx';
 
 const steps: Record<PipelineStep, { icon: typeof Globe; title: string; description: string }> = {
-  collect: { icon: Globe, title: 'Reads job sites', description: 'Job boards and company career pages.' },
+  collect: { icon: Globe, title: 'Reads job sites', description: 'Job sites and career pages.' },
   filter: { icon: Filter, title: 'Keeps what fits', description: 'Only jobs that match your search tracks.' },
   scout: { icon: Telescope, title: 'Looks for more', description: 'Scout finds companies and posts, once a day.' },
   match: { icon: ListChecks, title: 'Checks the best', description: 'Checks each job against your profile.' },
@@ -33,9 +33,8 @@ function Trail({ run }: { run?: SearchRun }) {
 }
 
 function Details({ run }: { run: SearchRun }) {
-  const problems = run.sources.filter(source => source.error || source.status === 'failed').length;
   if (!run.sources.length) return null;
-  return <details className="source-details"><summary>Sources{problems ? ` · ${counted(problems, 'source')} with a problem` : ''}</summary>
+  return <details className="source-details"><summary>Sources{run.sources.some(source => source.error || source.status === 'failed') ? ' · some could not be read' : ''}</summary>
     <ul className="source-list">{run.sources.map((source, index) => <li key={`${source.source}-${index}`}><strong>{isBoard(source.source) ? `Career pages on ${providerNames[source.source]}` : sourceName(source.source)}</strong>
       <span>{source.status === 'failed' ? '' : `${source.fetched.toLocaleString('en-GB')} read, ${source.kept.toLocaleString('en-GB')} fit`}{source.error || source.status === 'failed' ? <span className="failed">{source.error ?? 'Did not answer.'}</span> : null}</span></li>)}</ul></details>;
 }

@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -8,7 +8,8 @@ import { createAsk, type Ask, type AskOptions } from '../src/ai.ts';
 import type { Profile } from '../src/domain.ts';
 import { readCv } from '../src/documents.ts';
 import { cvParagraphs } from '../src/jobs/docx.ts';
-import { attachment, JobService, keptFindings, senderDetails } from '../src/jobs/service.ts';
+import { type Feed, FeedRefused, type FeedReader } from '../src/jobs/feeds/types.ts';
+import { attachment, JobService, keptFindings, loadSourceKeys, senderDetails } from '../src/jobs/service.ts';
 import { JobStore } from '../src/jobs/store.ts';
 import type { Company, Draft, Job, JobDetail, JobsSnapshot, Lead, WritingPrompt } from '../src/jobs/types.ts';
 import { createWorkspaceApp } from '../src/server.ts';
@@ -27,7 +28,7 @@ type Reply = (options: AskOptions<any>) => unknown;
 const requirement = (quote: string, factIds: string[]) => ({ requirement: quote, quote, importance: 'must', status: 'met', factIds, note: 'Shown in the profile.' });
 
 /** A workspace of an invented student, a fake job site and a fake ChatGPT that answers by the shape that is asked for. */
-async function setup(t: TestContext, options: { connected?: boolean; accepted?: boolean; reply?: Reply; jobs?: object[]; automatic?: boolean; models?: string[] } = {}) {
+async function setup(t: TestContext, options: { connected?: boolean; accepted?: boolean; reply?: Reply; jobs?: object[]; automatic?: boolean; models?: string[]; feeds?: { list: Feed[]; read: FeedReader }; env?: object } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'karva-jobs-test-'));
   if (options.connected !== false) await writeJson('credentials.json', { issuer, subject: 'jobs-test', client_id: 'test-client', ext_agent_host_id: 'urn:uuid:test', id_token: 'test-only', access_token: 'test-only', refresh_token: 'test-only', token_type: 'Bearer', scopes: ['chatgpt.tokens.use.direct'], expires_at: Date.now() + 3_600_000, model: 'test-model' }, dir);
   const catalog = async () => { lists.count++; if (!lists.names) throw new Error('offline'); return lists.names.map(name => ({ slug: name.toLowerCase().replaceAll(' ', '-'), display_name: name, visibility: 'list' })); };
@@ -42,7 +43,7 @@ async function setup(t: TestContext, options: { connected?: boolean; accepted?: 
     tracks: [{ id: randomUUID(), title: 'Data engineering', titleDe: 'Werkstudent Data Engineering', keywords: ['data engineering', 'python', 'sql'], reason: 'Python and SQL.', evidenceFactIds: [], enabled: true, approved: true, locations: ['Germany'], languages: ['English', 'German'], employmentTypes: ['Working student', 'Internship'] }] };
   workspace.database.saveDraft(profile);
   if (options.accepted !== false) workspace.database.acceptDraft(profile.id, 0);
-  const clock = { now: new Date() }, site = { jobs: options.jobs ?? [posting('one', 'Working Student Data Engineering (m/f/d)')], requests: 0, down: false }, asked: string[] = [];
+  const clock = { now: new Date() }, site = { jobs: options.jobs ?? [posting('one', 'Working Student Data Engineering (m/f/d)')], requests: 0, down: false }, asked: string[] = [], jooble: string[] = [];
   const answers: Record<string, Reply> = {
     match: ({ prompt }) => ({ matches: (JSON.parse(prompt).postings as { jobId: string }[]).map(({ jobId }) => ({ jobId, summary: 'A good fit.', requirements: ['You know Python', 'write SQL queries', 'enrolled at a university'].map(quote => requirement(quote, [skills.id])), blockers: [], postingLanguage: 'English' })) }),
     write: () => ({ cvEdits: [{ paragraph: 6, action: 'rewrite', text: 'SQL, Python, data analysis', factIds: [skills.id], reason: 'The posting asks for SQL first.' }],
@@ -57,21 +58,22 @@ async function setup(t: TestContext, options: { connected?: boolean; accepted?: 
     const value = await options.reply?.(Object.assign(request, { kind })) ?? answers[kind](request);
     return { value: request.schema.parse(value), sources: [] };
   }) as Ask;
-  const transport = (async (input: string | URL) => {
+  const transport = (async (input: string | URL, init?: RequestInit) => {
     site.requests++;
     if (site.down) throw new Error('offline');
     const url = String(input);
     if (url.startsWith('https://www.arbeitnow.com/')) return Response.json({ data: site.jobs, links: {} });
+    if (url.startsWith('https://de.jooble.org/api/')) { jooble.push(String(init?.body)); return Response.json({ jobs: [{ id: 5, title: 'Working Student Data Engineering', company: 'Jooble Muster GmbH', location: 'Berlin', link: 'https://de.jooble.org/desc/5', snippet: 'Python and SQL', updated: clock.now.toISOString() }] }); }
     if (url.includes('greenhouse.io') && url.includes('beispielwerk')) return Response.json({ jobs: [], name: 'Beispielwerk' });
     return new Response('', { status: 404 });
   }) as typeof fetch;
   // Remembers which model and thinking level every request really went to.
-  const make = (service: WorkspaceService) => new JobService(service, { ask: (model, thinking) => (request => { used.push(`${request.webSearch ? 'scout' : request.system.includes('You check an adapted CV') ? 'check' : request.system.includes('You adapt one applicant') ? 'write' : 'match'} ${model} ${thinking}`); return ask(request); }) as Ask, fetch: transport, now: () => new Date(clock.now) });
+  const make = (service: WorkspaceService) => new JobService(service, { ask: (model, thinking) => (request => { used.push(`${request.webSearch ? 'scout' : request.system.includes('You check an adapted CV') ? 'check' : request.system.includes('You adapt one applicant') ? 'write' : 'match'} ${model} ${thinking}`); return ask(request); }) as Ask, fetch: transport, now: () => new Date(clock.now), feeds: { list: options.feeds?.list ?? [], readers: options.feeds ? { successfactors: options.feeds.read } : {} }, ...options.env });
   const jobs = make(workspace);
   jobs.updateSettings({ automatic: !!options.automatic, sources: { companies: false, himalayas: false, adzuna: false } });
   t.after(async () => { await jobs.close(); await workspace.close().catch(() => {}); await rm(dir, { recursive: true, force: true }); });
   const search = async (trigger?: 'user' | 'schedule') => { await jobs.startSearch(trigger); await jobs.settled(); return jobs.snapshot(); };
-  return { dir, workspace, jobs, make, clock, site, asked, search, skills, profile, lists, used, catalog };
+  return { dir, workspace, jobs, make, clock, site, asked, search, skills, profile, lists, used, catalog, jooble };
 }
 /** Waits until the fake ChatGPT was reached. */
 const until = async (ready: () => boolean) => { for (let attempt = 0; !ready(); attempt++) { if (attempt > 500) throw new Error('This never happened.'); await new Promise(done => setTimeout(done, 5)); } };
@@ -721,4 +723,107 @@ test('a refused thinking level names the part, uses nothing of the day and leave
   assert.match(third.run!.notes.join(), /“Checker”/);
   assert.doesNotMatch(JSON.stringify([third, draft]), /secret body/);
   assert.equal(new Set(used.filter(entry => entry.startsWith('match'))).size, 1);
+});
+
+const feed = (id: string, extra: Partial<Feed> = {}): Feed => ({ id, name: `Werk ${id}`, kind: 'successfactors', group: 'company', url: `https://${id}.example.org/feed`, every: 12, ...extra });
+const listed = (sourceId: string, company: string, extra: object = {}) => ({ source: 'feed', sourceId, url: `https://jobs.example.org/werk/${sourceId}`, title: 'Working Student Data Engineering', company, location: 'Berlin, Germany', remote: false, description: 'Data engineering with Python and SQL for our data team in the plant.', ...extra });
+const hours = (clock: { now: Date }, count: number) => { clock.now = new Date(clock.now.getTime() + count * 3_600_000); };
+const onlyFeeds = (jobs: JobService) => { jobs.updateSettings({ matchesPerDay: 0, scoutDaily: false, sources: { arbeitnow: false, companies: true } }); for (const company of jobs.snapshot().companies) if (company.provider !== 'feed') jobs.updateCompany(company.id, { enabled: false }); };
+
+test('career sites are offered once, read when due, and a site not read again keeps its jobs', async t => {
+  const read: string[] = [], list = [feed('eins'), feed('zwei', { every: 24 }), feed('portal', { group: 'platform' })];
+  const { jobs, make, workspace, search, clock } = await setup(t, { feeds: { list, read: async ({ id }) => { read.push(id); return id === 'portal' ? [listed('p1', 'Portal Muster GmbH')] : [listed(`${id}-1`, id === 'eins' ? 'Eins AG' : 'Zwei AG')]; } } });
+  const feeds = () => jobs.snapshot().companies.filter(company => company.provider === 'feed');
+  assert.deepEqual(feeds().map(({ slug, origin, group, enabled }) => [slug, origin, group, enabled]), [['eins', 'starter', 'company', true], ['zwei', 'starter', 'company', true], ['portal', 'starter', 'platform', true]]);
+  onlyFeeds(jobs);
+  const first = await search();
+  assert.deepEqual([first.run?.status, first.run?.added, first.run?.sources.map(source => [source.source, source.fetched, source.kept])], ['completed', 3, [['Career sites of companies', 2, 2], ['Job platforms', 1, 1]]]);
+  assert.deepEqual(first.jobs.map(job => [job.source, !!job.companyId]).sort(), [['Werk eins', true], ['Werk portal', false], ['Werk zwei', true]]);
+  assert.equal(jobs.detail(first.jobs.find(job => job.source === 'Werk portal')!.id).job.history[0].message, 'Found on Werk portal.');
+  const online = () => jobs.store.jobs().every(job => (jobs as unknown as { online(job: Job): boolean }).online(job));
+  hours(clock, 1);
+  const quiet = await search();
+  assert.deepEqual([quiet.run?.status, quiet.run?.sources, quiet.run?.notes.filter(note => /source/.test(note)), read.length, online()], ['completed', [], [], 3, true]);
+  hours(clock, 11.5); await search();
+  assert.deepEqual([read.slice(3).sort(), online()], [['eins', 'portal'], true]);
+  // A removed site never returns, also not after a restart.
+  jobs.removeCompany(feeds()[0].id); await jobs.close();
+  assert.deepEqual(make(workspace).snapshot().companies.filter(company => company.provider === 'feed').map(company => company.slug), ['zwei', 'portal']);
+});
+test('a job of a site that was not read is not taken for a closed one', async t => {
+  // Both sites belong to one employer name, so the second advert has the key of the first.
+  const { jobs, search, clock } = await setup(t, { feeds: { list: [feed('eins', { name: 'Werk' }), feed('zwei', { name: 'Werk', every: 1 })], read: async ({ id }) => id === 'eins' ? [listed('1', 'Werk AG')] : clock.late ? [listed('2', 'Werk AG')] : [] } }) as Awaited<ReturnType<typeof setup>> & { clock: { now: Date; late?: boolean } };
+  onlyFeeds(jobs);
+  const [{ id, url }] = (await search()).jobs;
+  clock.late = true; hours(clock, 2); await search();
+  const { job } = jobs.detail(id);
+  assert.deepEqual([jobs.snapshot().jobs.length, job.url, job.alsoOn.map(other => other.url)], [1, url, ['https://jobs.example.org/werk/2']]);
+});
+test('the same job from a job site and a career site stays one job', async t => {
+  const { jobs, search } = await setup(t, { feeds: { list: [feed('muster')], read: async () => [listed('9', 'Muster Daten')] } });
+  jobs.updateSettings({ matchesPerDay: 0, scoutDaily: false }); await search();
+  onlyFeeds(jobs); const { jobs: [only, ...rest], run } = await search();
+  assert.deepEqual([rest.length, run?.added, only.source, only.alsoOn], [0, 0, 'arbeitnow', [{ source: 'Werk muster', url: 'https://jobs.example.org/werk/9' }]]);
+});
+test('a stopped search loses no reading and asks no site twice; a refusal is remembered', async t => {
+  const read: string[] = [];
+  const { jobs, search } = await setup(t, { feeds: { list: [feed('eins'), feed('nein'), feed('zwei')], read: async ({ id }) => { read.push(id); if (id === 'nein') throw new FeedRefused('x'); return id === 'zwei' && read.length < 4 ? hang() : [listed(id, `${id} AG`)]; } } });
+  onlyFeeds(jobs);
+  await jobs.startSearch(); await until(() => read.length === 3); jobs.cancelSearch(); await jobs.settled();
+  assert.deepEqual([jobs.snapshot().run?.status, jobs.snapshot().companies.some(company => company.checkedAt)], ['cancelled', false]);
+  const { run, jobs: found, companies } = await search();
+  assert.deepEqual([read, run?.added, found.length], [['eins', 'nein', 'zwei', 'zwei'], 2, 2]);
+  assert.ok(Date.parse(companies.find(company => company.slug === 'nein')!.pausedUntil!) > Date.now() + 23 * 3_600_000);
+});
+test('opened job pages are remembered for their version and forgotten after 90 days', async t => {
+  const { workspace, jobs } = await setup(t), day = (count: number) => new Date(Date.UTC(2026, 0, 1 + count)), page = { ...listed('1', 'Muster'), postedAt: '2026-01-01T00:00:00.000Z' };
+  const pages = jobs.store.pages(day(0));
+  pages.set('https://a.example.org/1', 'v1', page); pages.set('https://a.example.org/2', '', null);
+  assert.deepEqual([pages.get('https://a.example.org/1', 'v1'), pages.get('https://a.example.org/1', 'v2'), pages.get('https://a.example.org/2', ''), pages.get('https://a.example.org/3', '')], [page, undefined, null, undefined]);
+  // Still in use after two months, so it stays; the other one goes.
+  assert.ok(jobs.store.pages(day(60)).get('https://a.example.org/1', 'v1'));
+  jobs.store.prune(day(100));
+  assert.deepEqual([jobs.store.pages(day(100)).get('https://a.example.org/1', 'v1'), jobs.store.pages(day(100)).get('https://a.example.org/2', '')], [page, undefined]);
+  assert.equal(workspace.database.db.prepare('SELECT count(*) AS n FROM job_pages').get()!.n, 1);
+});
+test('keys: stored privately, never sent back, checked strictly and used from the next search on', async t => {
+  const { dir, workspace, jobs, jooble, search, clock } = await setup(t), appId = 'ab12cd34', appKey = 'c0ffee'.repeat(5) + 'ab', joobleKey = '11111111-2222-3333-4444-555555555555';
+  const app = await createWorkspaceApp({ dir, service: workspace, jobs: () => jobs });
+  try {
+    const cookie = (await fetch(app.launchUrl, { redirect: 'manual' })).headers.get('set-cookie')!.split(';')[0];
+    const put = async (body: unknown, origin = app.origin) => { const response = await fetch(`${app.origin}/api/jobs/keys`, { method: 'PUT', headers: { cookie, origin, 'content-type': 'application/json' }, body: JSON.stringify(body) }); return [response.status, await response.text()] as const; };
+    const everything = async () => (await Promise.all(['/jobs', '/workspace', '/jobs/keys'].map(async path => (await fetch(`${app.origin}/api${path}`, { headers: { cookie } })).text()))).join();
+    assert.equal((await put({ joobleKey }, 'https://example.org'))[0], 403);
+    for (const bad of [{ joobleKey: '../../x'.repeat(5) }, { joobleKey: 'short' }, { joobleKey: `${joobleKey}\n` + 'x' }, { adzunaAppId: appId }, { adzunaAppId: appId, adzunaAppKey: 'geheim?&=' }, { other: 'x' }, { joobleKey: 5 }]) {
+      const [status, text] = await put(bad);
+      assert.equal(status, 400, JSON.stringify(bad)); assert.doesNotMatch(text, /geheim|\.\./);
+    }
+    assert.deepEqual(await put({ adzunaAppId: ` ${appId} `, adzunaAppKey: appKey, joobleKey }), [200, '{"adzunaReady":true,"joobleReady":true}']);
+    assert.deepEqual([jobs.snapshot().adzunaReady, jobs.snapshot().joobleReady], [true, true]);
+    for (const secret of [appId, appKey, joobleKey]) assert.equal((await everything()).includes(secret), false);
+    assert.deepEqual(await loadSourceKeys(dir), { adzunaAppId: appId, adzunaAppKey: appKey, joobleKey });
+    assert.equal((await stat(join(dir, 'source-keys.json'))).mode & 0o777, 0o600);
+    jobs.updateSettings({ matchesPerDay: 0, scoutDaily: false, sources: { arbeitnow: false } });
+    // Few searches a day, because the free plan has 100 requests.
+    const first = await search();
+    assert.deepEqual([first.run?.sources.map(source => source.source), first.run?.added], [['jooble'], 1]);
+    const once = jooble.length; assert.ok(once >= 1 && once <= 8);
+    hours(clock, 1); assert.deepEqual([(await search()).run?.notes.filter(note => /source/.test(note)), jooble.length], [[], once]);
+    hours(clock, 2); await search(); assert.equal(jooble.length, once * 2);
+    assert.equal(JSON.stringify(jobs.snapshot()).includes(joobleKey), false);
+    assert.deepEqual(await put({ adzunaAppKey: '' }), [200, '{"adzunaReady":false,"joobleReady":true}']);
+    assert.deepEqual(await put({ joobleKey: '' }), [200, '{"adzunaReady":false,"joobleReady":false}']);
+    assert.deepEqual(await loadSourceKeys(dir), {});
+  } finally { await app.close(); }
+  await writeFile(join(dir, 'source-keys.json'), 'broken'); assert.deepEqual(await loadSourceKeys(dir), {});
+});
+test('keys from the environment still work, and stored ones go first', async t => {
+  const { jobs } = await setup(t, { env: { adzuna: { appId: 'env', appKey: 'env' }, jooble: 'environment-key-1234567890' } });
+  assert.deepEqual([jobs.snapshot().adzunaReady, jobs.snapshot().joobleReady], [true, true]);
+  assert.deepEqual(await jobs.saveKeys({ adzunaAppId: '', joobleKey: '' }), { adzunaReady: true, joobleReady: true });
+});
+test('changing one source switch leaves the others alone', async t => {
+  const { jobs } = await setup(t);
+  assert.equal(jobs.updateSettings({ sources: { jooble: false } }).sources.jooble, false);
+  assert.equal(jobs.updateSettings({ sources: { adzuna: true } }).sources.jooble, false);
 });

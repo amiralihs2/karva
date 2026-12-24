@@ -36,7 +36,7 @@ export function JobPage({ id, controller, jobs }: { id: string; controller: Work
         <section className="card" aria-labelledby="posting-title"><header className="card-head"><div><h2 className="card-title" id="posting-title">Full posting</h2><p>{links.length ? <>From {links.map((link, index) => <span key={link.url}>{index ? ', ' : ''}<a href={link.url} target="_blank" rel="noreferrer">{sourceName(link.source)}</a></span>)}</> : sourceName(job.source)}</p></div></header>
           <div className="card-body"><details className="source-details flush"><summary>Show the text</summary><div className="posting-text" lang={job.match?.postingLanguage === 'German' ? 'de' : undefined}>{job.description}</div></details></div></section>
       </div>
-      <div className="stack-cards"><ApplyPanel detail={detail} jobs={jobs} facts={controller.workspace!.accepted?.facts ?? []} reload={reload} /><Tracking detail={detail} jobs={jobs} reload={reload} /><History detail={detail} /></div>
+      <div className="stack-cards"><ApplyPanel detail={detail} jobs={jobs} facts={controller.workspace!.accepted?.facts ?? []} reload={reload} /><Tracking detail={detail} jobs={jobs} reload={reload} /><History detail={detail} companies={snapshot.companies} /></div>
     </div>
   </div>;
 }

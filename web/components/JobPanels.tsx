@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { ArrowUpRight, Check, Copy, LoaderCircle, RefreshCw, Send } from 'lucide-react';
 import type { Fact } from '../../src/domain.ts';
-import type { JobDetail, Requirement } from '../../src/jobs/types.ts';
+import type { Company, JobDetail, Requirement } from '../../src/jobs/types.ts';
 import { api } from '../api.ts';
-import { contactDetails, counted, dayOf, hasApplied, leftOut, nextDate, today, webUrl } from '../jobs.ts';
+import { contactDetails, counted, dayOf, eventText, hasApplied, leftOut, nextDate, today, webUrl } from '../jobs.ts';
 import { useEdit, type JobsController } from '../useJobs.ts';
 import { useUnsaved } from '../unsaved.ts';
 import { DueBadge, StageSelect } from './JobParts.tsx';
@@ -86,8 +86,8 @@ export function Tracking({ detail, jobs, reload }: { detail: JobDetail; jobs: Jo
 }
 
 const dayFormat = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
-export function History({ detail }: { detail: JobDetail }) {
+export function History({ detail, companies }: { detail: JobDetail; companies: Company[] }) {
   const events = [...detail.job.history].reverse();
   return <section className="card" aria-labelledby="history-title"><header className="card-head"><h2 className="card-title" id="history-title">History</h2></header>
-    {events.length ? <ol className="activity plain">{events.map((event, index) => <li key={index}><span>{event.message}</span><time dateTime={event.at}>{dayFormat.format(new Date(event.at))}</time></li>)}</ol> : <p className="card-empty">Nothing yet.</p>}</section>;
+    {events.length ? <ol className="activity plain">{events.map((event, index) => <li key={index}><span>{eventText(event.message, detail.job, companies)}</span><time dateTime={event.at}>{dayFormat.format(new Date(event.at))}</time></li>)}</ol> : <p className="card-empty">Nothing yet.</p>}</section>;
 }

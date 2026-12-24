@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import type { Ask, AskOptions } from '../src/ai.ts';
 import type { Fact, SearchTrack } from '../src/domain.ts';
-import { companyKey, inGermany, jobKey, relevance } from '../src/jobs/filter.ts';
+import { companyKey, inGermany, jobKey, relevance, titleWanted } from '../src/jobs/filter.ts';
 import { matchJobs, profileKey, rate, shareableFacts, verifyMatch } from '../src/jobs/match.ts';
 import { addressKey, runScout } from '../src/jobs/scout.ts';
 import type { Company, Lead, MatchOutput, Posting } from '../src/jobs/types.ts';
@@ -131,8 +131,22 @@ test('postings from the other country sites of Arbeitnow need a place in Germany
 test('open jobs of a company feed stay when they are older, but move down', () => {
   const feed = (postedAt: string) => score({ postedAt, companyId: 'c1', source: 'ashby', location: 'Berlin' });
   assert.ok(feed('2026-01-10')! < feed('2026-02-27')! && feed('2026-02-27')! < feed('2026-03-18')!);
-  assert.equal(feed('2025-08-01'), undefined);
+  // Still listed means still open, also after eight months; after 300 days it is an advert that never ends.
+  assert.ok(feed('2025-08-01')! < feed('2026-01-10')!);
+  assert.equal(feed('2025-05-01'), undefined);
   assert.equal(kept({ postedAt: '2026-02-20' }), false);
+});
+
+test('a title or address is sorted out only when it cannot fit', () => {
+  const student = [track({ title: 'Data Science', titleDe: 'Werkstudent Datenanalyse', keywords: ['Machine Learning', 'SQL'], employmentTypes: ['Working student'] })];
+  for (const title of ['Werkstudent Data Analytics (m/w/d)', 'Datenanalyst', 'werkstudent-datenanalyse-muenchen-4711', 'Werkstudent Künstliche Intelligenz', 'werkstudent-kunstliche-intelligenz', 'SQL Developer', 'Werkstudent (m/w/d)']) assert.equal(titleWanted(title, student), true, title);
+  for (const title of ['Praktikum Data Science', 'Ausbildung Fachinformatiker Daten', 'Werkstudent Controlling', 'Pflegefachkraft', '/jobs/koch-kantine-123']) assert.equal(titleWanted(title, student), false, title);
+  assert.equal(titleWanted('Werkstudent Data', [{ ...student[0]!, enabled: false }]), false);
+});
+
+test('a posting that names only the country passes for a city, a little lower', () => {
+  const at = (location: string) => score({ location }, [track({ locations: ['Berlin'] })]);
+  assert.ok(at('Germany, place not stated')! < at('Berlin')!); assert.equal(at('Germany, place not stated'), at('Germany'));
 });
 
 test('a town outside the list is not every town of its state', () => {

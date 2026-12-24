@@ -3,7 +3,7 @@ import { ArrowUpRight, ChevronDown } from 'lucide-react';
 import type { SearchTrack } from '../../src/domain.ts';
 import type { JobsSnapshot, JobSummary, Stage } from '../../src/jobs/types.ts';
 import { trackNames } from '../../src/facts.ts';
-import { applicationStages, dueState, hasOldChecks, isFresh, jobAge, searchLinks, stageLabels, verdictBadges } from '../jobs.ts';
+import { applicationStages, dueState, hasOldChecks, isFresh, jobAge, searchLinks, searchSites, stageLabels, verdictBadges } from '../jobs.ts';
 import type { JobsController } from '../useJobs.ts';
 import { Notice } from './Primitives.tsx';
 
@@ -34,13 +34,15 @@ export function StageSelect({ job, jobs, onMoved, id }: { job: { id: string; tit
     {options.map(stage => <option key={stage} value={stage}>{stageLabels[stage]}</option>)}</select><ChevronDown /></div>;
 }
 
+/** One search track at a time, so the card stays the same size with any number of tracks. */
 export function OtherSites({ tracks, onAdd }: { tracks: SearchTrack[]; onAdd: () => void }) {
+  const [chosen, setChosen] = useState('');
+  const track = tracks.find(item => item.id === chosen) ?? tracks[0], links = track && searchLinks(track), name = track && trackNames(track).name;
   return <section className="card" aria-labelledby="other-sites-title"><header className="card-head"><div><h2 className="card-title" id="other-sites-title">Search other sites</h2>
-    <p>Karva doesn’t read LinkedIn or Arbeitsagentur. Open a search with jobs from the last 24 hours, then paste the good ones here.</p></div></header>
-    <ul className="rows">{tracks.map(track => { const links = searchLinks(track), { name } = trackNames(track); return <li key={track.id} className="site-row"><strong>{name}</strong>
-      <div className="actions"><a className="link" href={links.linkedin} target="_blank" rel="noreferrer" aria-label={`Search LinkedIn for ${name}`}>LinkedIn<ArrowUpRight /></a>
-        <a className="link" href={links.agency} target="_blank" rel="noreferrer" aria-label={`Search Arbeitsagentur for ${name}`}>Arbeitsagentur<ArrowUpRight /></a></div></li>; })}</ul>
-    {tracks.length ? null : <p className="card-empty">Search links appear when you have <a href="#/tracks">approved a search track</a>.</p>}
+    <p>These sites don’t let Karva read their jobs. Open a search here, then paste the good ones into Karva.</p></div></header>
+    {links ? <div className="card-body stack">{tracks.length > 1 ? <div className="select"><select aria-label="Search track for other sites" value={track.id} onChange={event => setChosen(event.target.value)}>{tracks.map(item => <option key={item.id} value={item.id}>{trackNames(item).name}</option>)}</select><ChevronDown /></div> : <strong className="site-track">{name}</strong>}
+      <ul className="sites">{searchSites.map(site => <li key={site.id}><a className="link" href={links[site.id]} target="_blank" rel="noreferrer" aria-label={`Search ${site.name} for ${name}`}>{site.name}<ArrowUpRight /></a><span>{site.lastDay ? 'last 24 hours' : 'any date'}</span></li>)}</ul></div>
+      : <p className="card-empty">Search links appear when you have <a href="#/tracks">approved a search track</a>.</p>}
     <div className="card-foot"><button className="button secondary small" onClick={onAdd}>Paste a job</button></div>
   </section>;
 }

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { Fact, SearchTrack } from '../src/domain.ts';
-import type { DraftIssue, JobSummary, SearchRun } from '../src/jobs/types.ts';
-import { ago, clearForm, contactDetails, dayOf, dueJobs, dueState, hasApplied, hasOldChecks, hasTyped, jobAge, leftOut, nextDate, placeIssues, runNotes, runResult, scoutShares, searchJobs, searchLinks, showForm, textCheck, webUrl, type JobForms } from '../web/jobs.ts';
+import { defaultSettings, type Company, type DraftIssue, type JobSummary, type SearchRun } from '../src/jobs/types.ts';
+import { ago, clearForm, contactDetails, dayOf, dueJobs, dueState, eventText, findSources, groupState, hasApplied, hasOldChecks, hasTyped, jobAge, leftOut, nextDate, placeIssues, runNotes, runResult, scoutShares, searchJobs, searchLinks, searchSites, showForm, sourceRows, sourceState, textCheck, webUrl, type JobForms } from '../web/jobs.ts';
 import { afterSave } from '../web/useJobs.ts';
 
 const now = new Date('2026-12-24T12:00:00Z');
@@ -141,6 +141,52 @@ test('search links carry the role, place and the last day', () => {
   assert.equal(new URL(student.linkedin).searchParams.get('keywords'), 'Data science (Werkstudent OR Praktikum)');
   assert.equal(new URL(student.linkedin).searchParams.get('location'), 'Germany');
   assert.equal(new URL(student.agency).searchParams.has('wo'), false);
+});
+
+test('every other site gets a link in its own format, and none asks for more than it can', () => {
+  const links = searchLinks(track({ titleDe: '', title: 'Data & AI', locations: ['Munich'], employmentTypes: ['Working student'] }));
+  assert.deepEqual(Object.keys(links).sort(), searchSites.map(site => site.id).sort());
+  const indeed = new URL(links.indeed), stepstone = new URL(links.stepstone), xing = new URL(links.xing);
+  assert.deepEqual([indeed.origin + indeed.pathname, ...['q', 'l', 'radius', 'fromage', 'sort'].map(key => indeed.searchParams.get(key))], ['https://de.indeed.com/jobs', 'Data & AI (Werkstudent)', 'München', '25', '1', 'date']);
+  assert.deepEqual([stepstone.origin, decodeURIComponent(stepstone.pathname), stepstone.search], ['https://www.stepstone.de', '/jobs/werkstudent-data-ai/in-münchen', '?radius=30&ag=age_1']);
+  assert.deepEqual([xing.origin + xing.pathname, xing.search], ['https://www.xing.com/jobs/search', '?keywords=Werkstudent+Data+%26+AI&location=M%C3%BCnchen&radius=20']);
+  // Two kinds of job: neither may be hidden on sites that know no OR. No place: all of Germany.
+  const wide = searchLinks(track({ title: 'Data science', titleDe: '', employmentTypes: ['Working student', 'Internship'] }));
+  assert.equal(wide.stepstone, 'https://www.stepstone.de/jobs/data-science?ag=age_1');
+  assert.equal(new URL(wide.indeed).searchParams.get('q'), 'Data science (Werkstudent OR Praktikum)');
+  assert.equal(new URL(searchLinks(track({ titleDe: 'Werkstudent Datenanalyse', employmentTypes: ['Working student'] })).indeed).searchParams.get('q'), 'Werkstudent Datenanalyse');
+  assert.deepEqual(searchSites.filter(site => !site.lastDay).map(site => site.id), ['xing']);
+});
+
+const company = (name: string, extra: Partial<Company> = {}): Company => ({ id: `id-${name}`, name, provider: 'feed', slug: name.toLowerCase(), origin: 'starter', group: 'company', enabled: true, ...extra });
+
+test('the history of a job from a career site names the site', () => {
+  const companies = [company('Beispielwerk'), company('Kiesel Labs', { provider: 'greenhouse' })], own = 'Found on the company’s career page.';
+  assert.equal(eventText(own, { companyId: 'id-Beispielwerk' }, companies), 'Found on the career page of Beispielwerk.');
+  assert.deepEqual([eventText(own, { companyId: 'id-Kiesel Labs' }, companies), eventText(own, {}, companies), eventText('Moved to Saved.', { companyId: 'id-Beispielwerk' }, companies)], [own, own, 'Moved to Saved.']);
+});
+
+test('sources are grouped, counted and found by name', () => {
+  const companies = [company('Beispielwerk', { openJobs: 1200, checkedAt: '2026-12-24T09:00:00Z' }), company('Alt AG', { provider: 'lever', group: undefined, enabled: false, openJobs: 5 }), company('Zebra AG', { error: 'This site does not answer.', checkedAt: '2026-12-24T11:00:00Z' }),
+    company('Uni Musterstadt', { group: 'research', pausedUntil: '2026-12-25T11:00:00Z' }), company('Praxis', { group: 'health', pausedUntil: '2026-12-24T15:30:00Z' }), company('Mein Fund', { provider: 'ashby', origin: 'user', group: undefined })];
+  const rows = sourceRows({ settings: defaultSettings, companies, adzunaReady: true, joobleReady: false, run: { id: 'r', status: 'completed', trigger: 'user', step: 'write', startedAt: '', finishedAt: '2026-12-24T09:00:00Z', found: 0, added: 0, matched: 0, drafted: 0, leads: 0, notes: [], sources: [{ source: 'arbeitnow', status: 'failed', fetched: 0, kept: 0 }] } }, now);
+  const names = (group: string) => rows.filter(row => row.group === group).map(row => row.name);
+  assert.deepEqual(names('platform'), ['Arbeitnow', 'Adzuna', 'Himalayas (remote jobs)', 'Jooble']);
+  assert.deepEqual(names('company'), ['Zebra AG', 'Alt AG', 'Beispielwerk']);
+  assert.deepEqual([names('research'), names('health'), names('own')], [['Uni Musterstadt'], ['Praxis'], ['Mein Fund']]);
+  const state = (name: string) => sourceState(rows.find(row => row.name === name)!, now);
+  assert.deepEqual([state('Beispielwerk').text, state('Alt AG').text, state('Mein Fund').text, state('Jooble').text], ['1,200 jobs · 3 h ago', 'Off', 'Not read yet', 'Needs a free key']);
+  assert.deepEqual([state('Zebra AG'), state('Arbeitnow').problem], [{ text: 'Failed 1 h ago', problem: 'This site does not answer.' }, 'Did not answer.']);
+  assert.deepEqual([state('Uni Musterstadt').text, state('Praxis').text, state('Adzuna').text], ['Paused until 25 Dec', 'Paused until 16:30', 'On']);
+  assert.deepEqual(groupState(rows.filter(row => row.group === 'company'), now), { on: 2, problems: 1, text: '2 of 3 on · 1,200 jobs · checked 1 h ago' });
+  assert.deepEqual(findSources(rows, ' muster UNI ').map(row => row.name), ['Uni Musterstadt']);
+  assert.equal(findSources(rows, '').length, rows.length);
+});
+
+test('keys are typed into hidden fields and are never filled in again', () => {
+  const text = readFileSync(new URL('../web/components/JobSources.tsx', import.meta.url), 'utf8');
+  assert.match(text, /type="password" autoComplete="off"/);
+  assert.doesNotMatch(text, /snapshot\.(settings\.)?(adzunaApp|joobleKey)|localStorage|sessionStorage/);
 });
 
 test('contact data comes only from accepted identity facts', () => {

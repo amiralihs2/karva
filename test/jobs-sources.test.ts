@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { SearchTrack } from '../src/domain.ts';
 import { boardLink, createReader, fetchBoard, isoDate, parseBoardUrl, places } from '../src/jobs/boards.ts';
-import { collect } from '../src/jobs/sources.ts';
+import { type Feed, FeedRefused, type FeedReader } from '../src/jobs/feeds/types.ts';
+import { collect, type CollectOptions, type Finished } from '../src/jobs/sources.ts';
 import { starterCompanies } from '../src/jobs/starter-companies.ts';
 import { htmlToText } from '../src/jobs/text.ts';
-import { boardProviders, defaultSettings, slugPattern, type BoardProvider, type Company, type JobSettings } from '../src/jobs/types.ts';
+import { boardProviders, defaultSettings, slugPattern, type BoardProvider, type Company, type JobSettings, type Posting } from '../src/jobs/types.ts';
 
 type Answer = { status?: number; body: unknown } | Error;
 /** Fake network: answers by address and records every request. Unknown addresses are 404. */
@@ -24,7 +25,7 @@ function network(answer: (url: URL) => Answer | undefined) {
 const signal = () => new AbortController().signal;
 const board = (provider: BoardProvider, slug: string, answer: (url: URL) => Answer | undefined) => fetchBoard({ provider, slug }, { id: 'c1', name: 'Beispiel GmbH' }, { signal: signal(), fetch: network(answer).transport });
 const track = (extra: Partial<SearchTrack> = {}): SearchTrack => ({ id: crypto.randomUUID(), title: 'Data Analyst', titleDe: 'Datenanalyst', keywords: ['SQL', 'Python'], reason: 'Test', evidenceFactIds: [], enabled: true, locations: ['Berlin'], languages: ['English'], employmentTypes: ['Job'], ...extra });
-const only = (sources: Partial<JobSettings['sources']>): JobSettings => ({ ...defaultSettings, sources: { arbeitnow: false, himalayas: false, adzuna: false, companies: false, ...sources } });
+const only = (sources: Partial<JobSettings['sources']>): JobSettings => ({ ...defaultSettings, sources: { arbeitnow: false, himalayas: false, adzuna: false, jooble: false, companies: false, ...sources } });
 const company = (id: string, provider: BoardProvider, slug: string, extra: Partial<Company> = {}): Company => ({ id, name: `Firma ${id}`, provider, slug, origin: 'user', enabled: true, ...extra });
 const seconds = (daysAgo: number) => Math.floor(Date.now() / 1000) - daysAgo * 86_400;
 
@@ -266,6 +267,96 @@ test('adzuna: every text and every town gets a turn within eight requests', asyn
   assert.ok(titles.every((title) => many.some((search) => search[0] === title)) && many.every((search) => search[1] === null));
 });
 
+test('jooble: official address, a town or Germany, and the key never leaves the request', async () => {
+  const key = '11111111-2222-3333-4444-geheim555555', options = { settings: only({ jooble: true }), companies: [], signal: signal() };
+  const none = network(() => undefined);
+  assert.deepEqual((await collect({ ...options, tracks: [track()], fetch: none.transport })).reports, []); assert.equal(none.urls.length, 0);
+  const good = network(() => ({ body: '{"totalCount":2,"jobs":[{"title":"<b>Data</b> Analyst","location":"Berlin","snippet":"&nbsp;...<b>SQL</b> und Python...","salary":"","source":"muster.example","type":"Vollzeit","link":"https://de.jooble.org/desc/-1234567890123456789?ckey=x","company":"Muster AG","updated":"2026-12-20T00:00:00.0000000","id":-1234567890123456789},{"title":"Bad","link":"javascript:alert(1)","id":2}]}' }));
+  const { postings, reports } = await collect({ ...options, tracks: [track()], jooble: key, fetch: good.transport });
+  assert.deepEqual(reports, [{ source: 'jooble', status: 'ok', fetched: 1, kept: 0 }]);
+  assert.deepEqual([postings[0]!.sourceId, postings[0]!.title, postings[0]!.company, postings[0]!.location, postings[0]!.description], ['-1234567890123456789', 'Data Analyst', 'Muster AG', 'Berlin', '...SQL und Python...']);
+  assert.match(postings[0]!.postedAt!, /^2026-12-(19|20)T/);
+  assert.ok(good.urls.length <= 8 && good.urls.every((url) => url === `https://de.jooble.org/api/${key}`));
+  assert.deepEqual([good.inits[0]!.method, good.inits[0]!.redirect, JSON.parse(String(good.inits[0]!.body))], ['POST', 'error', { keywords: 'Data Analyst', location: 'berlin', radius: '26', page: '1' }]);
+  const wide = network(() => ({ body: { jobs: [] } }));
+  await collect({ ...options, tracks: [track({ locations: ['Germany'] })], jooble: key, fetch: wide.transport });
+  assert.ok(wide.inits.every((init) => JSON.parse(String(init!.body)).location === 'Deutschland'));
+  for (const [answer, text] of [[{ status: 403, body: key }, /did not accept the key/], [{ status: 429, body: key }, /limit for today/], [{ status: 404, body: key }, /404/], [new Error(`failed https://de.jooble.org/api/${key}`), /could not be reached/], [{ body: key }, /cannot read/]] as [Answer, RegExp][]) {
+    const net = network(() => answer), failed = await collect({ ...options, tracks: [track()], jooble: key, fetch: net.transport });
+    assert.match(failed.reports[0]!.error!, text); assert.equal(net.urls.length, 1); assert.doesNotMatch(JSON.stringify(failed), /geheim/);
+  }
+  // A limit reached half-way keeps what was found.
+  let count = 0;
+  const partly = await collect({ ...options, tracks: [track()], jooble: key, fetch: network(() => ++count > 1 ? { status: 429, body: '' } : { body: { jobs: [{ id: 1, title: 'Data Analyst', link: 'https://de.jooble.org/jdp/7', location: 'Berlin' }] } }).transport });
+  assert.deepEqual([partly.reports[0]!.status, partly.postings.length, count], ['ok', 1, 2]);
+});
+
+const feed = (id: string, extra: Partial<Feed> = {}): Feed => ({ id, name: `Werk ${id}`, kind: 'successfactors', group: 'company', url: `https://${id}.example.org/feed`, every: 12, ...extra });
+const site = (id: string, extra: Partial<Company> = {}): Company => ({ id: `c-${id}`, name: `Werk ${id}`, provider: 'feed', slug: id, origin: 'starter', enabled: true, ...extra });
+const job = (sourceId: string, extra: Partial<Posting> = {}): Posting => ({ source: 'feed', sourceId, url: `https://jobs.example.org/${sourceId}`, title: 'Data Analyst', company: '', location: 'Berlin', remote: false, description: 'SQL', ...extra });
+/** Reads fake feeds; `asked` lists the feeds in the order they were opened. */
+async function read(list: Feed[], companies: Company[], answer: FeedReader, extra: Partial<CollectOptions> = {}) {
+  const asked: string[] = [], reader: FeedReader = (entry, context) => { asked.push(entry.id); return answer(entry, context); };
+  const result = await collect({ settings: only({ companies: true }), tracks: [track()], companies, signal: signal(), fetch: network(() => undefined).transport, feeds: { list, readers: { successfactors: reader, jobposting: reader, germantechjobs: reader } }, ...extra });
+  return { ...result, asked };
+}
+
+test('career sites: jobs belong to their company, platforms do not, and each group has one report', async () => {
+  const list = [feed('a'), feed('b'), feed('uni', { group: 'research' }), feed('portal', { group: 'platform', kind: 'germantechjobs' })];
+  const { postings, reports, companies, unread, left } = await read(list, [...list.map((entry) => site(entry.id)), site('gone')], async (entry) => entry.id === 'b' ? Promise.reject(new Error('secret https://b.example.org')) : [job('1'), job('1'), job(`${entry.id}:2`, { company: 'Tochter GmbH' })]);
+  assert.deepEqual(reports, [
+    { source: 'Career sites of companies', status: 'ok', fetched: 2, kept: 0, error: 'Could not read the career page of Werk b.' }, { source: 'Universities and research', status: 'ok', fetched: 2, kept: 0 }, { source: 'Job platforms', status: 'ok', fetched: 2, kept: 0 },
+  ].sort((x, y) => reports.findIndex((entry) => entry.source === x.source) - reports.findIndex((entry) => entry.source === y.source)));
+  assert.deepEqual(postings.filter((entry) => entry.source === 'Werk a').map((entry) => [entry.sourceId, entry.company, entry.companyId]), [['a:1', 'Werk a', 'c-a'], ['a:2', 'Tochter GmbH', 'c-a']]);
+  assert.deepEqual(postings.filter((entry) => entry.source === 'Werk portal').map((entry) => [entry.company, 'companyId' in entry]), [['', false], ['Tochter GmbH', false]]);
+  assert.deepEqual([companies[0]!.openJobs, companies[1]!.error, companies[4], left], [2, 'The site sent an answer that Karva cannot read.', site('gone'), 0]);
+  assert.deepEqual([...unread], ['c-b', 'c-gone']);
+  assert.doesNotMatch(JSON.stringify([reports, companies]), /secret/);
+});
+
+test('career sites are left alone until their time has come', async () => {
+  const now = new Date('2026-12-24T12:00:00Z'), ago = (hours: number) => new Date(now.getTime() - hours * 3_600_000).toISOString(), list = ['new', 'fresh', 'due', 'failed', 'paused', 'over', 'off'].map((id) => feed(id));
+  const first = await read([feed('new')], [site('new')], async () => [], { now }), checkedFor = first.companies[0]!.checkedFor!;
+  assert.deepEqual([first.companies[0]!.checkedAt, checkedFor.length], [now.toISOString(), 16]);
+  const companies = [site('new'), site('fresh', { checkedAt: ago(11), checkedFor }), site('due', { checkedAt: ago(12), checkedFor }), site('failed', { checkedAt: ago(2), checkedFor, error: 'x' }), site('paused', { checkedAt: ago(20), checkedFor, error: 'x', pausedUntil: ago(-4) }), site('over', { checkedAt: ago(25), checkedFor, error: 'x', pausedUntil: ago(1) }), site('off', { enabled: false })];
+  const { asked, unread, reports } = await read(list, companies, async () => [], { now });
+  assert.deepEqual(asked, ['new', 'over', 'due', 'failed']);
+  assert.deepEqual([...unread], ['c-fresh', 'c-paused']); assert.equal(reports.length, 1);
+  // Nothing due: no request, no report. New tracks make a site due again, but not at once.
+  assert.deepEqual((await read(list, companies.slice(1, 2), async () => [], { now })).reports, []);
+  const changed = { now, tracks: [track({ title: 'Data Engineer' })] };
+  assert.deepEqual((await read(list, companies.slice(1, 2), async () => [], changed)).asked, ['fresh']);
+  assert.deepEqual((await read(list, [site('fresh', { checkedAt: ago(0.5), checkedFor })], async () => [], changed)).asked, []);
+});
+
+test('a site that refuses is paused for a day', async () => {
+  const now = new Date('2026-12-24T12:00:00Z'), { companies, reports } = await read([feed('a')], [site('a', { openJobs: 5 })], async () => { throw new FeedRefused('no'); }, { now });
+  assert.deepEqual([companies[0]!.pausedUntil, companies[0]!.openJobs, reports[0]!.status], ['2026-12-25T12:00:00.000Z', 5, 'failed']); assert.match(companies[0]!.error!, /refused/);
+  const after = await read([feed('a')], companies, async () => [job('1')], { now: new Date('2026-12-25T12:00:01Z') });
+  assert.deepEqual([after.companies[0]!.pausedUntil, after.companies[0]!.error, after.companies[0]!.openJobs], [undefined, undefined, 1]);
+});
+
+test('career sites get search words and a title check from the tracks', async () => {
+  const seen: unknown[] = [];
+  await read([feed('a')], [site('a')], async (_, context) => { seen.push(context.queries, context.wants('Werkstudent Data Analytics'), context.wants('Koch')); return []; }, { tracks: [track({ employmentTypes: ['Working student'] })] });
+  assert.deepEqual([(seen[0] as string[])[0], seen[1], seen[2]], ['Werkstudent', true, false]); assert.ok((seen[0] as string[]).includes('Data Analyst'));
+});
+
+test('sites with one system are read one by one; what does not fit into the time stays first in line', async () => {
+  let active = 0, peak = 0;
+  const list = Array.from({ length: 4 }, (_, index) => feed(`s${index}`)), companies = list.map((entry, index) => site(entry.id, index ? { checkedAt: `2026-01-0${index}T00:00:00Z` } : {}));
+  const slow: FeedReader = async () => { peak = Math.max(peak, ++active); await new Promise((resolve) => setTimeout(resolve, 5)); active--; return []; };
+  assert.deepEqual((await read(list, companies, slow)).asked, ['s0', 's1', 's2', 's3']); assert.equal(peak, 1);
+  const finished: Finished = new Map(), stuck: FeedReader = (entry) => entry.id === 's0' ? Promise.resolve([job('1')]) : new Promise(() => {});
+  const { asked, left, companies: after, postings } = await read(list, companies, stuck, { feedBudget: 40, finished });
+  assert.deepEqual([asked, left, after.slice(1), postings.length], [['s0', 's1'], 3, companies.slice(1), 1]);
+  // A later search uses the finished reading instead of asking again.
+  assert.deepEqual((await read(list.slice(0, 1), companies.slice(0, 1), stuck, { finished })).asked, []);
+  const controller = new AbortController(), running = read(list, companies, () => new Promise(() => {}), { signal: controller.signal });
+  setTimeout(() => controller.abort(new Error('Stopped by the user')), 10);
+  await assert.rejects(running, /Stopped by the user/);
+});
+
 test('one failed source or company never stops the others', async () => {
   const net = network((url) => url.hostname === 'api.ashbyhq.com' && url.pathname.endsWith('/gut') ? { body: { jobs: [{ id: '1', title: 'Data Analyst', location: 'Berlin', jobUrl: 'https://jobs.ashbyhq.com/gut/1' }] } } : url.hostname === 'www.arbeitnow.com' ? new Error('offline') : undefined);
   const before = [company('1', 'ashby', 'gut', { error: 'Old problem' }), company('2', 'ashby', 'weg', { openJobs: 4 }), company('3', 'recruitee', 'aus', { enabled: false }), company('4', 'greenhouse', 'weg')];
@@ -293,7 +384,7 @@ test('descriptions are capped', async () => {
 
 test('the starter list is valid and has no repeats', () => {
   assert.ok(starterCompanies.length >= 35);
-  for (const entry of starterCompanies) { assert.match(entry.slug, slugPattern); assert.ok(boardProviders.includes(entry.provider)); assert.deepEqual(parseBoardUrl(boardLink(entry))?.slug, entry.provider === 'personio' || entry.provider === 'recruitee' ? entry.slug.toLowerCase() : entry.slug); }
+  for (const entry of starterCompanies) { assert.match(entry.slug, slugPattern); assert.ok(boardProviders.includes(entry.provider)); assert.ok(!entry.group || ['company', 'research', 'health'].includes(entry.group)); assert.deepEqual(parseBoardUrl(boardLink(entry))?.slug, entry.provider === 'personio' || entry.provider === 'recruitee' ? entry.slug.toLowerCase() : entry.slug); }
   assert.equal(new Set(starterCompanies.map((entry) => `${entry.provider}:${entry.slug.toLowerCase()}`)).size, starterCompanies.length);
   assert.equal(new Set(starterCompanies.map((entry) => entry.name)).size, starterCompanies.length);
 });

@@ -1,7 +1,11 @@
+import { createHash } from 'node:crypto';
 import type { SearchTrack } from '../domain.ts';
-import type { Company, JobSettings, Posting, SourceReport } from './types.ts';
+import type { BoardProvider, Company, JobSettings, Posting, SourceReport } from './types.ts';
 import { createReader, list, parseJson, posting, readBoard, type Reader, row, rows, SourceError, str } from './boards.ts';
-import { relevance, wantedTown } from './filter.ts';
+import { createFeedReader } from './feeds/reader.ts';
+import { feedReaders, feeds as knownFeeds } from './feeds/registry.ts';
+import { type Feed, type FeedGroup, type FeedKind, FeedRefused, type FeedReader, type PageCache } from './feeds/types.ts';
+import { relevance, titleWanted, wantedTown } from './filter.ts';
 import { htmlToText } from './text.ts';
 
 type Keys = { appId: string; appKey: string };
@@ -70,10 +74,10 @@ function pairs(texts: string[], towns: string[]) {
 }
 
 /**
- * At most eight requests, because the free daily quota is small. When every track names only towns, each request asks for one of them:
+ * At most eight requests for Adzuna and Jooble, because their free daily quotas are small. When every track names only towns, each request asks for one of them:
  * first until every text and every town had a turn, then the titles in further towns, then the rest. More than eight towns do not fit, so then all of Germany is asked.
  */
-function adzunaSearches(tracks: SearchTrack[]) {
+function townSearches(tracks: SearchTrack[]): { what: string; where?: string; distance?: string }[] {
   const limit = 8, { titles, main, all } = queries(tracks, limit, true), found = tracks.flatMap((track) => track.locations).map(wantedTown), towns = [...new Set(found.filter((town) => town !== undefined))];
   if (!towns.length || towns.length > limit || found.includes(undefined) || tracks.some((track) => !track.locations.length)) return all.map((what) => ({ what }));
   const searches = [...pairs(main, towns).slice(0, Math.max(main.length, towns.length)), ...pairs(titles, towns), ...all.flatMap((what) => towns.map((where) => ({ what, where, distance: '20' })))];
@@ -82,7 +86,7 @@ function adzunaSearches(tracks: SearchTrack[]) {
 
 async function adzuna(read: Reader, tracks: SearchTrack[], maxAgeDays: number, keys: Keys) {
   try {
-    return await each(adzunaSearches(tracks), async (query) => {
+    return await each(townSearches(tracks), async (query) => {
       const search = new URLSearchParams({ app_id: keys.appId, app_key: keys.appKey, ...query, results_per_page: '50', max_days_old: String(maxAgeDays), sort_by: 'date' });
       const body = row(parseJson(await read(`https://api.adzuna.com/v1/api/jobs/de/search/1?${search}`)));
       return present(rows(body.results).map((job) => {
@@ -101,11 +105,126 @@ async function adzuna(read: Reader, tracks: SearchTrack[], maxAgeDays: number, k
 }
 
 /**
- * Reads every enabled source at the same time. A source that fails is reported and never stops the others; only an abort does.
- * Reports use the same names as Posting.source: the job sites, and the career-page system for company boards.
+ * Jooble's official API for Germany. Its texts are short extracts, and `updated` is the only date it gives.
+ * The key is part of the address, so an address must never reach an error, a report or a log.
+ * One search after another, ending at the first problem: what was found until then counts.
  */
-export async function collect(options: { settings: JobSettings; tracks: SearchTrack[]; companies: Company[]; signal: AbortSignal; fetch?: typeof fetch; adzuna?: Keys }): Promise<{ postings: Posting[]; reports: SourceReport[]; companies: Company[] }> {
-  const { settings, companies, signal } = options, tracks = options.tracks.filter((track) => track.enabled);
+async function jooble(read: Reader, tracks: SearchTrack[], key: string) {
+  const found: Posting[] = [];
+  for (const [index, { what, where }] of townSearches(tracks).entries()) {
+    try {
+      const body = row(parseJson(await read(`https://de.jooble.org/api/${encodeURIComponent(key)}`, { keywords: what, location: where ?? 'Deutschland', ...(where ? { radius: '26' } : {}), page: '1' })));
+      found.push(...present(rows(body.jobs).map((job) => posting({
+        // The numbers are longer than JavaScript can hold exactly, so the one in the address is used when there is one.
+        source: 'jooble', sourceId: str(job.link).match(/\/(?:desc|away|jdp)\/(-?\d+)/)?.[1] ?? str(job.id), url: str(job.link), title: job.title, company: job.company,
+        location: str(job.location), remote: false, description: htmlToText(str(job.snippet)), postedAt: job.updated,
+      }))));
+    } catch (error) {
+      if (index && error instanceof SourceError) break;
+      if (error instanceof SourceError && (error.status === 401 || error.status === 403)) throw new SourceError('Jooble did not accept the key. It must be a key for Germany, from de.jooble.org.', error.status);
+      if (error instanceof SourceError && error.status === 429) throw new SourceError('Jooble’s free limit for today is used up. Karva tries again later.', 429);
+      if (error instanceof SourceError && error.status === 404) throw new SourceError('Jooble did not answer correctly (HTTP 404).', 404);
+      throw error;
+    }
+  }
+  return unique(found);
+}
+
+const hour = 3_600_000;
+/** What was read before a search was stopped. The next search uses it, so no site is asked twice. */
+export type Finished = Map<string, { at: number; postings: Posting[]; company?: Company }>;
+/** One line for each group in the search report, in words for the user. */
+export const feedReports: Record<FeedGroup, string> = { company: 'Career sites of companies', research: 'Universities and research', health: 'Health career sites', platform: 'Job platforms' };
+export type Feeds = { list: Feed[]; readers: Partial<Record<FeedKind, FeedReader>> };
+/** Search words for sites that must be asked: "Werkstudent" finds every student job there, so it goes first. */
+function feedQueries(tracks: SearchTrack[]) {
+  const kinds = new Set(tracks.flatMap((track) => track.employmentTypes));
+  return [...new Set([...(kinds.has('Working student') ? ['Werkstudent'] : []), ...(kinds.has('Internship') ? ['Praktikum'] : []), ...queries(tracks, 12, true).all])].slice(0, 10);
+}
+/** Changes when the tracks ask for something else, because a feed keeps only what fitted at the time. */
+const tracksKey = (tracks: SearchTrack[]) => createHash('sha256').update(JSON.stringify(tracks.map(({ title, titleDe, keywords, locations, employmentTypes }) => [title, titleDe ?? '', keywords, locations, employmentTypes]).sort())).digest('hex').slice(0, 16);
+function feedDue(company: Company, feed: Feed, key: string, now: number) {
+  if (company.pausedUntil && Date.parse(company.pausedUntil) > now) return false;
+  // Problems and new tracks do not have to wait for the full interval, but the site still gets its rest.
+  return !company.checkedAt || Math.abs(now - Date.parse(company.checkedAt)) >= (company.error || company.checkedFor !== key ? Math.min(feed.every, 1) : feed.every) * hour;
+}
+
+/** Sites that share a system are read one after another; only the generic page reader, whose sites have nothing in common, works on a few at a time. */
+const lanes = (kind: FeedKind) => kind === 'jobposting' ? 4 : 1;
+const feedLimit = 4 * 60_000;
+type FeedResult = { company: Company; feed: Feed; postings: Posting[] };
+async function readFeeds(companies: Company[], options: { tracks: SearchTrack[]; signal: AbortSignal; now: Date; feeds: Feeds; budget: number; cache: PageCache; finished: Finished; fetch?: typeof fetch }) {
+  const { tracks, signal, now, feeds, cache, finished } = options, key = tracksKey(tracks), at = now.getTime(), results: FeedResult[] = [], waiting = new Map<FeedKind, { company: Company; feed: Feed; reader: FeedReader }[]>();
+  let left = 0;
+  for (const company of companies) {
+    const feed = feeds.list.find((entry) => entry.id === company.slug), reader = feed && feeds.readers[feed.kind], ready = finished.get(company.id);
+    if (!feed || !reader) continue;
+    if (ready?.company?.checkedFor === key && Math.abs(at - ready.at) < 6 * hour) { results.push({ company: ready.company, feed, postings: ready.postings }); continue; }
+    if (feedDue(company, feed, key, at)) { left++; waiting.set(feed.kind, [...waiting.get(feed.kind) ?? [], { company, feed, reader }]); }
+  }
+  if (!left) return { results, left };
+  const limit = AbortSignal.any([signal, AbortSignal.timeout(options.budget)]), read = createFeedReader({ signal: limit, ...(options.fetch ? { fetch: options.fetch } : {}) });
+  const words = feedQueries(tracks), wants = (title: string) => titleWanted(title, tracks);
+  async function one({ company, feed, reader }: { company: Company; feed: Feed; reader: FeedReader }) {
+    const { error: _, pausedUntil: __, ...known } = company, own = AbortSignal.any([limit, AbortSignal.timeout(feedLimit)]);
+    const done = (result: Partial<Company>, postings: Posting[]) => {
+      const checked = { ...known, checkedAt: now.toISOString(), checkedFor: key, ...result };
+      finished.set(company.id, { at, postings, company: checked }); results.push({ company: checked, feed, postings }); left--;
+    };
+    try {
+      const found = await stoppable(own, reader(feed, { signal: own, now, cache, wants, queries: words, read: (url, request) => { own.throwIfAborted(); return read(url, request); } }));
+      const mine = `${feed.id}:`, site = feed.group === 'platform';
+      const postings = unique(found.map(({ companyId: _, ...entry }) => ({ ...entry, source: feed.name, sourceId: entry.sourceId.startsWith(mine) ? entry.sourceId : mine + entry.sourceId, company: entry.company || (site ? '' : feed.name), ...(site ? {} : { companyId: company.id }) })));
+      done({ openJobs: postings.length }, postings);
+    } catch (error) {
+      // Out of time or cancelled: nothing is wrong with this site, so it simply stays first in line.
+      if (limit.aborted) return;
+      if (error instanceof FeedRefused) done({ error: 'The site refused the request. Karva leaves it alone for a day.', pausedUntil: new Date(at + 24 * hour).toISOString() }, []);
+      else done({ error: own.aborted ? 'The site took too long to answer.' : safeMessage(error) }, []);
+    }
+  }
+  await Promise.all([...waiting].flatMap(([kind, all]) => {
+    // The one that waited longest goes first, so a short search never forgets a site.
+    const queue = all.sort((a, b) => (a.company.checkedAt ?? '').localeCompare(b.company.checkedAt ?? ''));
+    return Array.from({ length: Math.min(lanes(kind), queue.length) }, async () => { for (let next = queue.shift(); next && !limit.aborted; next = queue.shift()) await one(next); });
+  }));
+  return { results, left };
+}
+/** Ends with the signal, even when the work ignores it. */
+function stoppable<T>(signal: AbortSignal, work: Promise<T>) {
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) stop(); else signal.addEventListener('abort', stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
+export type CollectOptions = {
+  settings: JobSettings; tracks: SearchTrack[]; companies: Company[]; signal: AbortSignal; fetch?: typeof fetch; adzuna?: Keys;
+  /** Only passed when Jooble may be asked again. */
+  jooble?: string; now?: Date; cache?: PageCache; finished?: Finished; feeds?: Feeds;
+  /** Time for all career sites together, in milliseconds; the rest waits for the next search. */
+  feedBudget?: number;
+};
+export type Collected = {
+  postings: Posting[]; reports: SourceReport[]; companies: Company[];
+  /** Followed companies without a reading this time, because it was not due or failed; nothing is known about their jobs. */
+  unread: Set<string>;
+  /** Career sites that were due but did not fit into the time. */
+  left: number;
+};
+type Board = Company & { provider: BoardProvider };
+const readingFailed = (companies: Company[]) => {
+  const names = companies.slice(0, 5).map((company) => company.name).join(', ') + (companies.length > 5 ? ` and ${companies.length - 5} more` : '');
+  return companies.length ? { error: `Could not read ${companies.length === 1 ? 'the career page' : 'the career pages'} of ${names}.` } : {};
+};
+
+/**
+ * Reads every enabled source at the same time. A source that fails is reported and never stops the others; only an abort does.
+ * Reports use the same names as Posting.source: the job sites, and the career-page system for company boards. Feeds get one report for each group, see feedReports.
+ */
+export async function collect(options: CollectOptions): Promise<Collected> {
+  const { settings, companies, signal, finished = new Map() as Finished, now = new Date() } = options, tracks = options.tracks.filter((track) => track.enabled);
   const read = createReader(options);
   // The subject comes first; words like "Werkstudent" would let every student job of a large company push out the data jobs.
   const keywords = tracks.flatMap((track) => [track.title, track.titleDe ?? '', ...track.keywords]), approved = tracks.map((track) => ({ ...track, approved: true as const }));
@@ -120,7 +239,7 @@ export async function collect(options: { settings: JobSettings; tracks: SearchTr
       return { postings: [], report: { source, status: 'failed', fetched: 0, kept: 0, error: safeMessage(error) } };
     }
   }
-  async function board(company: Company): Promise<{ company: Company; postings: Posting[] }> {
+  async function board(company: Board): Promise<{ company: Company; postings: Posting[] }> {
     const { error: _, ...known } = company, checkedAt = new Date().toISOString();
     try {
       const { postings, open } = await readBoard(company, company, read, keywords, fit);
@@ -130,25 +249,38 @@ export async function collect(options: { settings: JobSettings; tracks: SearchTr
       return { company: { ...known, checkedAt, error: safeMessage(error) }, postings: [] };
     }
   }
-  const wanted = settings.sources.companies ? companies.filter((company) => company.enabled) : [];
-  const [sites, boards] = await Promise.all([
+  async function askJooble(key: string) {
+    const ready = finished.get('jooble'), at = now.getTime();
+    if (ready && Math.abs(at - ready.at) < 6 * hour) return ready.postings;
+    const postings = await jooble(read, tracks, key);
+    finished.set('jooble', { at, postings });
+    return postings;
+  }
+  const wanted = settings.sources.companies ? companies.filter((company) => company.enabled) : [], own = wanted.filter((company): company is Board => company.provider !== 'feed');
+  const [sites, boards, feeds] = await Promise.all([
     Promise.all([
       ...(settings.sources.arbeitnow ? [site('arbeitnow', () => arbeitnow(read, settings.maxAgeDays))] : []),
       ...(settings.sources.himalayas ? [site('himalayas', () => himalayas(read, tracks))] : []),
       ...(settings.sources.adzuna && options.adzuna ? [site('adzuna', () => adzuna(read, tracks, settings.maxAgeDays, options.adzuna!))] : []),
+      ...(settings.sources.jooble && options.jooble ? [site('jooble', () => askJooble(options.jooble!))] : []),
     ]),
-    Promise.all(wanted.map(board)),
+    Promise.all(own.map(board)),
+    readFeeds(wanted.filter((company) => company.provider === 'feed'), {
+      tracks, signal, now, finished, feeds: options.feeds ?? { list: knownFeeds, readers: feedReaders }, budget: options.feedBudget ?? 6 * 60_000,
+      cache: options.cache ?? { get: () => undefined, set: () => {} }, ...(options.fetch ? { fetch: options.fetch } : {}),
+    }),
   ]);
   signal.throwIfAborted();
   const reports = sites.map((entry) => entry.report);
-  for (const provider of new Set(wanted.map((company) => company.provider))) {
-    const own = boards.filter((entry) => entry.company.provider === provider), failed = own.filter((entry) => entry.company.error);
-    const names = failed.slice(0, 5).map((entry) => entry.company.name).join(', ') + (failed.length > 5 ? ` and ${failed.length - 5} more` : '');
-    reports.push({
-      source: provider, status: failed.length === own.length ? 'failed' : 'ok', fetched: own.reduce((sum, entry) => sum + entry.postings.length, 0), kept: 0,
-      ...(failed.length ? { error: `Could not read ${failed.length === 1 ? 'the career page' : 'the career pages'} of ${names}.` } : {}),
-    });
-  }
-  const checked = new Map(boards.map((entry) => [entry.company.id, entry.company]));
-  return { postings: [...sites, ...boards].flatMap((entry) => entry.postings), reports, companies: companies.map((company) => checked.get(company.id) ?? company) };
+  const report = (source: string, entries: { company: Company; postings: Posting[] }[]) => {
+    const failed = entries.filter((entry) => entry.company.error);
+    reports.push({ source, status: failed.length === entries.length ? 'failed' : 'ok', fetched: entries.reduce((sum, entry) => sum + entry.postings.length, 0), kept: 0, ...readingFailed(failed.map((entry) => entry.company)) });
+  };
+  for (const provider of new Set(own.map((company) => company.provider))) report(provider, boards.filter((entry) => entry.company.provider === provider));
+  for (const group of new Set(feeds.results.map((entry) => entry.feed.group))) report(feedReports[group], feeds.results.filter((entry) => entry.feed.group === group));
+  const checked = new Map([...boards, ...feeds.results].map((entry) => [entry.company.id, entry.company]));
+  return {
+    postings: [...sites, ...boards, ...feeds.results].flatMap((entry) => entry.postings), reports, companies: companies.map((company) => checked.get(company.id) ?? company),
+    unread: new Set(wanted.filter((company) => { const now = checked.get(company.id); return !now || now.error; }).map((company) => company.id)), left: feeds.left,
+  };
 }

@@ -1,9 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { AppError } from '../domain.ts';
+import type { PageCache } from './feeds/types.ts';
 import {
   boardProviders, defaultSettings, languages, matchOutputSchema, promptInputSchema, promptKinds, settingsSchema, slugPattern, stages, writerOutputSchema,
-  type Company, type Draft, type Job, type JobSettings, type Lead, type PromptKind, type SearchRun, type WritingPrompt,
+  type Company, type Draft, type Job, type JobSettings, type Lead, type Posting, type PromptKind, type SearchRun, type WritingPrompt,
 } from './types.ts';
 
 const webUrl = z.string().max(2000).regex(/^https?:\/\//i);
@@ -28,8 +29,8 @@ const draftSchema: z.ZodType<Draft> = z.object({
   sender: z.object({ name: z.string(), contact: z.array(z.string()) }).optional(),
 });
 const companySchema: z.ZodType<Company> = z.object({
-  id: z.uuid(), name: z.string(), provider: z.enum(boardProviders), slug: z.string().regex(slugPattern), origin: z.enum(['starter', 'scout', 'user']),
-  enabled: z.boolean(), checkedAt: z.string().optional(), openJobs: z.number().optional(), error: z.string().optional(),
+  id: z.uuid(), name: z.string(), provider: z.enum([...boardProviders, 'feed']), slug: z.string().regex(slugPattern), origin: z.enum(['starter', 'scout', 'user']), group: z.enum(['company', 'research', 'health', 'platform']).optional(),
+  enabled: z.boolean(), checkedAt: z.string().optional(), openJobs: z.number().optional(), error: z.string().optional(), pausedUntil: z.string().optional(), checkedFor: z.string().optional(),
 });
 const leadSchema: z.ZodType<Lead> = z.object({
   id: z.uuid(), kind: z.enum(['company', 'post']), title: z.string(), company: z.string(), url: webUrl, location: z.string(), reason: z.string(), foundAt: z.string(),
@@ -39,6 +40,9 @@ const runSchema: z.ZodType<SearchRun> = z.object({
   id: z.string(), status: z.enum(['running', 'completed', 'failed', 'cancelled']), trigger: z.enum(['user', 'schedule']), step: z.enum(['collect', 'filter', 'scout', 'match', 'write']),
   startedAt: z.string(), finishedAt: z.string().optional(), sources: z.array(z.object({ source: z.string(), status: z.enum(['ok', 'failed']), fetched: z.number(), kept: z.number(), error: z.string().optional() })),
   found: z.number(), added: z.number(), matched: z.number(), drafted: z.number(), leads: z.number(), notes: z.array(z.string()), error: z.string().optional(), aiStopped: z.string().optional(),
+});
+const pageSchema: z.ZodType<Posting> = z.object({
+  source: z.string(), sourceId: z.string(), url: webUrl, title: z.string(), company: z.string(), location: z.string(), remote: z.boolean(), description: z.string(), postedAt: z.string().optional(), companyId: z.string().optional(),
 });
 const storedPrompts = z.object({ custom: z.array(promptInputSchema.extend({ id: z.uuid() })), defaults: z.partialRecord(z.enum(promptKinds), z.string()) });
 const usageSchema = z.object({ day: z.string(), matches: z.number(), drafts: z.number(), scouted: z.boolean(), scoutFailed: z.boolean().optional() });
@@ -80,6 +84,7 @@ export class JobStore {
   constructor(private readonly db: DatabaseSync) {
     // New tables only: an older Karva must still open this file when an update is undone.
     for (const name of tables) db.exec(`CREATE TABLE IF NOT EXISTS ${name} (id TEXT PRIMARY KEY, payload TEXT NOT NULL)`);
+    db.exec('CREATE TABLE IF NOT EXISTS job_pages (url TEXT PRIMARY KEY, version TEXT NOT NULL, payload TEXT NOT NULL, used_at TEXT NOT NULL)');
     this.jobTable = new Table(db, 'jobs', jobSchema);
     this.draftTable = new Table(db, 'drafts', draftSchema);
     this.companies = new Table(db, 'companies', companySchema);
@@ -98,6 +103,21 @@ export class JobStore {
       this.index.clear(); for (const job of this.jobTable.all()) this.remember(job);
       throw error;
     }
+  }
+  /** Job pages opened before, so a site is asked only once for each version. A page nobody asked for in 90 days is forgotten, see prune. */
+  pages(now: Date): PageCache {
+    const at = now.toISOString(), touched = new Date(now.getTime() - day).toISOString();
+    return {
+      get: (url, version) => {
+        const row = this.db.prepare('SELECT payload, used_at FROM job_pages WHERE url = ? AND version = ?').get(url, version);
+        if (!row) return undefined;
+        let payload: unknown; try { payload = JSON.parse(String(row.payload)); } catch { return undefined; }
+        const page = pageSchema.nullable().safeParse(payload);
+        if (page.success && String(row.used_at) < touched) this.db.prepare('UPDATE job_pages SET used_at = ? WHERE url = ?').run(at, url);
+        return page.data;
+      },
+      set: (url, version, posting) => { this.db.prepare('INSERT INTO job_pages (url, version, payload, used_at) VALUES (?, ?, ?, ?) ON CONFLICT(url) DO UPDATE SET version=excluded.version, payload=excluded.payload, used_at=excluded.used_at').run(url, version, JSON.stringify(posting), at); },
+    };
   }
   private state<T>(key: string, schema: z.ZodType<T>): T | undefined {
     const row = this.db.prepare('SELECT value FROM state WHERE key = ?').get(key);
@@ -119,6 +139,7 @@ export class JobStore {
   /** Forgets postings nobody touched and no source has shown for 60 days. A dismissed posting that is still online keeps being seen, so it stays known. */
   prune(now: Date) {
     const before = (days: number) => new Date(now.getTime() - days * day).toISOString();
+    this.db.prepare('DELETE FROM job_pages WHERE used_at < ?').run(before(90));
     const withDraft = new Set(this.draftTable.all().map(draft => draft.jobId));
     for (const job of this.jobTable.all()) {
       if (!['new', 'dismissed'].includes(job.stage) || job.notes || job.nextAction || withDraft.has(job.id) || job.lastSeenAt >= before(60)) continue;
@@ -152,6 +173,9 @@ export class JobStore {
 
   settings(): JobSettings { return this.state('jobSettings', settingsSchema) ?? defaultSettings; }
   saveSettings(settings: JobSettings) { this.setState('jobSettings', settingsSchema.parse(settings)); }
+  /** When Jooble last answered; its free plan allows only 100 requests a day. */
+  joobleAt() { return this.state('joobleAt', z.string()); }
+  saveJoobleAt(at: string) { this.setState('joobleAt', at); }
   lastRun() { return this.state('jobRun', runSchema); }
   saveRun(run: SearchRun) { this.setState('jobRun', runSchema.parse(run)); }
   usage(today: string): Usage { const usage = this.state('jobUsage', usageSchema); return usage?.day === today ? usage : { day: today, matches: 0, drafts: 0, scouted: false }; }

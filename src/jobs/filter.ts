@@ -22,7 +22,7 @@ const plainGender = (text: string) => genderTags.reduce((value, tag) => value.re
 // Different wordings of one idea become one word, so an English track also finds German postings.
 const phrases: [RegExp, string][] = [
   [/\bmachine learning\b|\bmaschinelle[snm]? lernens?\b/g, 'ml'], [/\bdeep learning\b/g, 'deeplearning'],
-  [/\bkuenstliche[rn]? intelligenz\b|\bartificial intelligence\b/g, 'ai'], [/\bgen ?ai\b/g, 'generative ai'],
+  [/\bkue?nstliche[rn]? intelligenz\b|\bartificial intelligence\b/g, 'ai'], [/\bgen ?ai\b/g, 'generative ai'],
   [/\bpower bi\b/g, 'powerbi'], [/\bbusiness intelligence\b/g, 'bi'], [/\bnatural language processing\b/g, 'nlp'],
   [/\blarge language models?\b|\bllms\b/g, 'llm'], [/\bcomputer vision\b/g, 'computervision'],
   [/\bcomputer science\b|\binformatik\b/g, 'informatik'], [/\br d\b|\bresearch and development\b|\bforschung und entwicklung\b/g, 'rnd'],
@@ -86,7 +86,7 @@ const anyOf = (names: Iterable<string>) => new RegExp(`(?<![a-z0-9])(?:${[...nam
 const cityPattern = anyOf(cityNames.keys()), statePattern = anyOf([...stateNames.keys()].filter(name => name.length > 2));
 const germany = /(?<![a-z])(?:germany|deutschland(?:weit)?|bundesweit|deu|allemagne|alemania)(?![a-z])/;
 const open = /(?<![a-z])(?:europe|europa|european union|eu|emea|dach|worldwide|weltweit|anywhere|global|international)(?![a-z])/;
-const setup = /(?<![a-z])(?:remote(?: jobs?)?|hybrid|in|ganz|raum|home ?office|mobile[sr]? arbeiten|vor ort|on ?site|flexible|flexibel|bei|area|region|metropolregion|greater|multiple locations|verschiedene standorte|including|inklusive|\d+ other countries|hq|headquarters?|zentrale|office)(?![a-z])/g;
+const setup = /(?<![a-z])(?:remote(?: jobs?)?|hybrid|in|ganz|raum|home ?office|mobile[sr]? arbeiten|vor ort|on ?site|flexible|flexibel|bei|area|region|metropolregion|greater|multiple locations|verschiedene standorte|including|inklusive|\d+ other countries|hq|headquarters?|zentrale|office|(?:place|location) not (?:stated|given)|ort nicht genannt)(?![a-z])/g;
 const foreignCountry = anyOf(`austria oesterreich osterreich switzerland schweiz suisse svizzera france frankreich netherlands niederlande nederland the~netherlands belgium belgien belgique belgie luxembourg luxemburg poland polen polska
 czechia czech~republic tschechien slovakia hungary ungarn romania rumaenien bulgaria bulgarien croatia serbia slovenia greece griechenland turkey tuerkei turkiye spain spanien espana portugal italy italien italia ireland irland united~kingdom england
 scotland wales uk gb great~britain denmark daenemark sweden schweden norway norwegen finland finnland estonia latvia lithuania ukraine russia israel egypt morocco nigeria kenya south~africa uae united~arab~emirates saudi~arabia qatar india indien pakistan
@@ -148,7 +148,7 @@ function readPlace(location: string): Place {
   return place;
 }
 // German feeds, plus a career-page system used mostly by German companies, whose offices often have no country.
-const germanSource = /arbeitnow|adzuna|personio/i;
+const germanSource = /arbeitnow|adzuna|jooble|personio/i;
 // Arbeitnow mixes its other country sites into the German feed; only the address of a posting shows it.
 const foreignSite = /^https?:\/\/(?:www\.)?arbeitnow\.(?!com(?:[/:?#]|$))/i;
 type Where = Pick<Posting, 'location' | 'remote' | 'source'> & { url?: string };
@@ -251,6 +251,17 @@ function trackTerms(track: SearchTrack) {
   return terms;
 }
 
+/**
+ * Cheap look at a title, or an address that contains it, before a job page is opened. It only sorts out what cannot fit:
+ * another kind of job, or a title that names a subject without any word of the tracks.
+ */
+export function titleWanted(title: string, tracks: SearchTrack[]) {
+  const kinds = jobKinds(title.replace(/[-_/]+/g, ' '), () => ''), active = tracks.filter(track => track.enabled);
+  if (!kinds) return false;
+  const words = tokens(title).filter(word => !filler.has(word) && !/^\d+$/.test(word));
+  return active.some(track => (kinds.has('Job') || track.employmentTypes.some(type => kinds.has(type))) && (!words.length || trackTerms(track).some(term => term.words.some(word => words.includes(word)))));
+}
+
 /** All words of the term close together, in any order ("Analyse von Daten" for "data analysis"). */
 const near = (text: string[], positions: Map<string, number[]>, { words }: Term) =>
   (positions.get(words[0]) ?? []).some(at => words.every(word => text.slice(Math.max(0, at - words.length - 1), at + words.length + 2).includes(word)));
@@ -265,7 +276,7 @@ const otherWork = ['sale', 'vertrieb', 'account', 'recruiter', 'recruiting', 'hr
 const german = /\b(?:und|der|die|das|wir|mit|fuer|deine?|ihre?|sie|bei|auf)\b/g, english = /\b(?:and|the|we|with|for|your|you|our|are|to|of)\b/g;
 
 /** Company feeds list only open jobs, so there an older date matters less; above this age it is an advert that never ends. */
-export const boardAgeDays = 180;
+export const boardAgeDays = 300;
 // "Worldwide" and long lists of countries bring many applicants and often other contracts.
 const wide = /\b(?:\d+ other countries|worldwide|weltweit|anywhere|global)\b/i;
 
@@ -288,7 +299,7 @@ export function relevance(posting: Posting, tracks: SearchTrack[], { maxAgeDays,
   const place = readPlace(posting.location);
   if (!placeInGermany(place, posting)) return;
 
-  let shared = Number.isNaN(age) ? 3 : Math.round(age <= maxAgeDays ? 10 * (1 - age / Math.max(1, maxAgeDays)) : -10 * (age - maxAgeDays) / (boardAgeDays - maxAgeDays));
+  let shared = Number.isNaN(age) ? 3 : Math.round(age <= maxAgeDays ? 10 * (1 - age / Math.max(1, maxAgeDays)) : -20 * (age - maxAgeDays) / (boardAgeDays - maxAgeDays));
   if (wide.test(posting.location)) shared -= 15;
   const starter = !regular || early.test(name), isSenior = !starter && senior.test(name), isManager = !starter && manager.test(name) && !ownWork.test(name);
   if (starter) shared += 5;

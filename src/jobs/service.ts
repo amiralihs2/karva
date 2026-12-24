@@ -5,25 +5,29 @@ import { createAsk, Refusal, refusal, safeAiError, type Ask } from '../ai.ts';
 import { resolvePart, unavailableNote } from '../ai-parts.ts';
 import { AppError, type Fact, type Profile, type SearchTrack } from '../domain.ts';
 import { cleanValue } from '../facts.ts';
+import { readJson, writeJson } from '../storage.ts';
 import type { WorkspaceService } from '../workspace.ts';
 import { fetchBoard, parseBoardUrl } from './boards.ts';
 import { checkDraft } from './claims.ts';
 import { applyCvEdits, cvParagraphs, letterDocx } from './docx.ts';
+import { feeds as knownFeeds } from './feeds/registry.ts';
 import { jobKey, relevance } from './filter.ts';
 import { matchJobs, profileKey } from './match.ts';
 import { builtinPrompts } from './prompts.ts';
 import { runScout } from './scout.ts';
-import { collect } from './sources.ts';
+import { collect, feedReports, type Collected, type Feeds, type Finished } from './sources.ts';
 import { starterCompanies } from './starter-companies.ts';
 import { JobStore } from './store.ts';
 import {
   aiParts, draftPatchSchema, languages, promptInputSchema, promptKinds, settingsSchema, stages,
   type AiPart, type Company, type CvEdit, type Draft, type DraftIssue, type Job, type JobDetail, type JobEvent, type JobSettings, type JobsSnapshot, type JobSummary, type Language,
-  type Lead, type PipelineStep, type Posting, type PromptKind, type SearchRun, type Stage, type Thinking, type WritingPrompt,
+  type Lead, type PipelineStep, type Posting, type PromptKind, type SearchRun, type SourceKeysReady, type Stage, type Thinking, type WritingPrompt,
 } from './types.ts';
 import { writeDraft } from './writer.ts';
 
 const minute = 60_000, hour = 60 * minute;
+/** With at most eight requests each time, this stays below the 100 free requests a day. */
+const joobleHours = 3;
 const webAddress = /^https?:\/\/[^\s]+$/i;
 const stageNames: Record<Stage, string> = { new: 'New', saved: 'Saved', preparing: 'Preparing', applied: 'Applied', interview: 'Interview', offer: 'Offer', rejected: 'Rejected', withdrawn: 'Withdrawn', dismissed: 'Dismissed' };
 const berlinDay = (date: Date) => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Europe/Berlin' }).format(date);
@@ -34,7 +38,16 @@ const pastedSchema = z.object({
   url: z.string().trim().max(2000).refine(value => !value || (webAddress.test(value) && URL.canParse(value))), description: z.string().trim().min(80).max(30_000),
 });
 const jobPatchSchema = z.object({ stage: z.enum(stages), notes: z.string().trim().max(5000), nextAction: z.string().trim().max(300), nextActionAt: z.string().refine(value => !value || isDate(value)), appliedAt: z.string().refine(isDate) }).partial();
-const settingsPatchSchema = settingsSchema.partial().extend({ sources: settingsSchema.shape.sources.partial().optional() });
+const settingsPatchSchema = settingsSchema.partial().extend({ sources: settingsSchema.shape.sources.extend({ jooble: z.boolean() }).partial().optional() });
+/** The formats the two services hand out. The Jooble key becomes part of an address, so nothing else may get in. */
+const adzunaAppId = z.string().regex(/^[a-z0-9]{6,40}$/i), adzunaAppKey = z.string().regex(/^[a-z0-9]{20,64}$/i), joobleKey = z.string().regex(/^[a-z0-9-]{20,64}$/i);
+const storedKeysSchema = z.object({ adzunaAppId, adzunaAppKey, joobleKey }).partial();
+export type SourceKeys = z.infer<typeof storedKeysSchema>;
+const keysInputSchema = z.strictObject({ adzunaAppId: z.string().trim().max(200), adzunaAppKey: z.string().trim().max(200), joobleKey: z.string().trim().max(200) }).partial();
+const keyFile = 'source-keys.json';
+/** The user's own keys for job sites. An unreadable file must not keep Karva from starting; the keys can be entered again. */
+export async function loadSourceKeys(dir: string): Promise<SourceKeys> { return storedKeysSchema.safeParse(await readJson(keyFile, dir).catch(() => undefined)).data ?? {}; }
+export const usableJoobleKey = (key: string | undefined) => joobleKey.safeParse(key).data;
 const draftRequestSchema = z.object({ cvPromptId: z.string().max(60), letterPromptId: z.string().max(60), language: z.enum(languages) }).partial();
 
 /** Ends when the signal or the time limit says so, even if the work itself ignores both: nothing may hold up quitting or an update. */
@@ -87,7 +100,11 @@ type Attempt = <T>(work: () => Promise<T>) => Promise<{ value: T } | { error: un
 /** The AI part of one search: it ends when ChatGPT stops answering, and follows a profile or track the user changes meanwhile. */
 type AiWork = { run: SearchRun; ai: Ai; settings: JobSettings; signal: AbortSignal; attempt: Attempt; stopped: () => boolean; note: (text: string) => void; scope: () => Scope | undefined };
 type ActiveRun = { state: SearchRun; controller: AbortController; done: Promise<void> };
-export type JobServiceOptions = { ask?: (model: string, thinking: Thinking) => Ask; fetch?: typeof fetch; now?: () => Date; adzuna?: { appId: string; appKey: string } };
+export type JobServiceOptions = {
+  ask?: (model: string, thinking: Thinking) => Ask; fetch?: typeof fetch; now?: () => Date;
+  /** Keys from the environment; the ones the user stored go first. */
+  adzuna?: { appId: string; appKey: string }; jooble?: string; keys?: SourceKeys; feeds?: Feeds;
+};
 
 /** Finds, checks and prepares jobs. One search runs at a time; work the user asks for on a single job runs beside it, one after another. */
 export class JobService {
@@ -107,7 +124,12 @@ export class JobService {
   private offline = 0;
   /** Sign-ins completed before ChatGPT last stopped a search; a later one makes that message outdated. */
   private stoppedAfter = 0;
+  /** Readings of a search that was stopped before it could save them. */
+  private finished: Finished = new Map();
+  private keys: SourceKeys;
+  private savingKeys: Promise<unknown> = Promise.resolve();
   constructor(private readonly workspace: WorkspaceService, private readonly options: JobServiceOptions = {}) {
+    this.keys = options.keys ?? {};
     this.store = new JobStore(workspace.database.db);
     this.addStarters();
     workspace.makeRoom = () => this.makeRoom();
@@ -116,10 +138,15 @@ export class JobService {
   private stamp() { return this.now().toISOString(); }
   private addStarters() {
     const known = new Set(this.store.knownStarters());
-    const missing = starterCompanies.filter(({ provider, slug }) => !known.has(`${provider}:${slug}`));
+    const all: Pick<Company, 'name' | 'provider' | 'slug' | 'group'>[] = [...starterCompanies, ...(this.options.feeds?.list ?? knownFeeds).map(({ id, name, group }) => ({ name, provider: 'feed' as const, slug: id, group }))];
+    const missing = all.filter(({ provider, slug }) => !known.has(`${provider}:${slug}`));
     if (!missing.length) return;
     this.store.transaction(() => {
-      for (const { name, provider, slug } of missing) if (!this.findCompany(provider, slug)) this.store.companies.save({ id: randomUUID(), name, provider, slug, origin: 'starter', enabled: true });
+      for (const { name, provider, slug, group } of all) {
+        const company = this.findCompany(provider, slug);
+        if (company) { if (group && company.origin === 'starter' && !company.group) this.store.companies.save({ ...company, group }); }
+        else if (!known.has(`${provider}:${slug}`)) this.store.companies.save({ id: randomUUID(), name, provider, slug, origin: 'starter', enabled: true, ...(group ? { group } : {}) });
+      }
       this.store.saveKnownStarters([...known, ...missing.map(({ provider, slug }) => `${provider}:${slug}`)]);
     });
   }
@@ -245,10 +272,10 @@ export class JobService {
     const settings = this.store.settings();
     const step = (name: PipelineStep) => { signal.throwIfAborted(); run.step = name; this.store.saveRun(run); };
     const note = (text: string) => { if (!run.notes.includes(text)) run.notes.push(text); this.store.saveRun(run); };
-    const postings = await this.collect(run, start, settings, signal);
+    const collected = await this.collect(run, start, settings, signal);
     step('filter');
     const now = this.scope();
-    await this.keep(run, postings, typeof now === 'string' ? start : now, settings, signal);
+    await this.keep(run, collected, typeof now === 'string' ? start : now, settings, signal);
     if (!ai) { note('ChatGPT is not connected, so Karva did not check the jobs against your profile. Connect it in Settings.'); return; }
     for (const text of ai.notes) note(text);
 
@@ -283,28 +310,39 @@ export class JobService {
     if (!stopped) { step('write'); await this.writeBest(part); }
   }
 
-  private async collect(run: SearchRun, { tracks }: Scope, settings: JobSettings, signal: AbortSignal) {
-    const companies = this.store.companies.all().filter(company => company.enabled);
-    const result = await bounded(signal, 6 * minute, limited => collect({ settings, tracks, companies, signal: limited, fetch: this.options.fetch, adzuna: this.options.adzuna })).catch(error => {
+  private async collect(run: SearchRun, { tracks }: Scope, settings: JobSettings, signal: AbortSignal): Promise<Collected> {
+    const companies = this.store.companies.all().filter(company => company.enabled), jooble = this.joobleKey(), asked = Date.parse(this.store.joobleAt() ?? '');
+    const waits = Math.abs(this.now().getTime() - asked) < joobleHours * hour;
+    const result = await bounded(signal, 9 * minute, limited => collect({
+      settings, tracks, companies, signal: limited, now: this.now(), cache: this.store.pages(this.now()), finished: this.finished, fetch: this.options.fetch, feeds: this.options.feeds, adzuna: this.adzunaKeys(), ...(waits ? {} : { jooble }),
+    })).catch(error => {
       signal.throwIfAborted();
       throw error instanceof AppError ? error : new AppError(502, 'The job sources did not answer in time. Try again later.');
     });
     signal.throwIfAborted();
     run.sources = result.reports; run.found = result.postings.length;
-    this.store.transaction(() => {
-      for (const checked of result.companies) {
-        // The user may have paused or removed a company meanwhile; only the result of the check is taken over.
-        const company = this.store.companies.get(checked.id);
-        if (company) this.store.companies.save({ ...company, checkedAt: checked.checkedAt, openJobs: checked.openJobs, error: checked.error });
-      }
-    });
-    if (!result.reports.length) run.notes.push('All job sources are switched off. Switch on at least one in Settings.');
-    else if (result.reports.every(report => report.status === 'failed')) throw new AppError(502, 'No job source answered. Check your internet connection and try again.');
-    return result.postings;
+    if (!result.reports.length) {
+      const { sources } = settings, on = sources.arbeitnow || sources.himalayas || (sources.adzuna && this.adzunaKeys()) || (sources.jooble && jooble) || (sources.companies && companies.length);
+      if (!on) run.notes.push('All job sources are switched off. Switch on at least one in Settings.');
+    } else if (result.reports.every(report => report.status === 'failed')) {
+      // Probably this computer is offline, so career sites that did not answer are not treated as read. One that refused has answered.
+      this.store.transaction(() => this.saveChecks(result.companies.filter(company => company.provider !== 'feed' || company.pausedUntil)));
+      this.finished.clear();
+      throw new AppError(502, 'No job source answered. Check your internet connection and try again.');
+    }
+    if (result.left) run.notes.push(`${result.left} career ${result.left === 1 ? 'site was' : 'sites were'} not read yet, because Karva reads them slowly. It continues with ${result.left === 1 ? 'it' : 'them'} in the next search.`);
+    return result;
+  }
+  /** The user may have paused or removed a company meanwhile; only the result of the check is taken over. */
+  private saveChecks(companies: Company[]) {
+    for (const { id, checkedAt, checkedFor, openJobs, error, pausedUntil } of companies) {
+      const company = this.store.companies.get(id);
+      if (company) this.store.companies.save({ ...company, checkedAt, checkedFor, openJobs, error, pausedUntil });
+    }
   }
 
   /** Stores new relevant postings; a posting already known keeps everything the user did with it. */
-  private async keep(run: SearchRun, postings: Posting[], { tracks }: Scope, settings: JobSettings, signal: AbortSignal) {
+  private async keep(run: SearchRun, { postings, companies, unread }: Collected, { tracks }: Scope, settings: JobSettings, signal: AbortSignal) {
     const now = this.now(), at = now.toISOString(), maxAgeDays = settings.maxAgeDays;
     let count = 0, old = 0;
     // Thousands of postings take a while; the interface must stay responsive.
@@ -322,13 +360,18 @@ export class JobService {
       if (!fit && !posting.companyId && Date.parse(posting.postedAt ?? '') < now.getTime() - maxAgeDays * 24 * hour && fits(posting)) old++;
       checked.push({ posting, key: jobKey(posting), fit });
     }
+    // A feed reports as its group, while its postings carry the name of the site.
+    const groups = new Map<string, string>((this.options.feeds?.list ?? knownFeeds).map(feed => [feed.name, feedReports[feed.group]]));
     const online = new Set(checked.map(({ posting }) => `${posting.source}|${posting.sourceId}`));
     this.store.transaction(() => {
+      // Together with the jobs: a site that counts as read without them would hide its jobs until the next reading.
+      this.saveChecks(companies);
+      if (run.sources.some(report => report.source === 'jooble' && report.status === 'ok')) this.store.saveJoobleAt(at);
       for (const [id, fit] of sorted) { const job = this.store.job(id); if (job?.stage === 'new') this.store.saveJob({ ...job, trackIds: fit?.trackIds ?? [], relevance: fit?.score ?? 0 }); }
       for (const { posting, key, fit } of checked) {
         const known = this.store.findJob({ key, source: posting.source, sourceId: posting.sourceId });
-        if (fit) { const report = run.sources.find(item => item.source === posting.source); if (report) report.kept++; }
-        const gone = !!known && !online.has(`${known.source}|${known.sourceId}`);
+        if (fit) { const report = run.sources.find(item => item.source === (groups.get(posting.source) ?? posting.source)); if (report) report.kept++; }
+        const gone = !!known && !online.has(`${known.source}|${known.sourceId}`) && !(known.companyId && unread.has(known.companyId));
         if (known && !(fit && anotherOpening(known, posting, gone))) { skipInvalid(() => this.store.saveJob(this.seenAgain(known, posting, fit, at, gone))); continue; }
         if (!fit) continue;
         if (skipInvalid(() => this.store.saveJob({
@@ -341,6 +384,7 @@ export class JobService {
       if (old) run.notes.push(`Karva skipped ${old} ${old === 1 ? 'job that fits' : 'jobs that fit'} your tracks, because ${old === 1 ? 'it is' : 'they are'} older than ${maxAgeDays} ${maxAgeDays === 1 ? 'day' : 'days'}.`);
       this.store.saveRun(run);
     });
+    this.finished.clear();
   }
   private seenAgain(job: Job, posting: Posting, fit: ReturnType<typeof relevance>, at: string, gone: boolean): Job {
     const seen: Job = { ...job, lastSeenAt: at, ...(fit ? { relevance: fit.score, trackIds: fit.trackIds } : {}) };
@@ -609,6 +653,30 @@ export class JobService {
     this.store.saveSettings({ ...current, ...changes, sources: { ...current.sources, ...sources } });
     return this.store.settings();
   }
+  private adzunaKeys() { const { adzunaAppId: appId, adzunaAppKey: appKey } = this.keys; return appId && appKey ? { appId, appKey } : this.options.adzuna; }
+  private joobleKey() { return this.keys.joobleKey ?? this.options.jooble; }
+  private keysReady(): SourceKeysReady { return { adzunaReady: !!this.adzunaKeys(), joobleReady: !!this.joobleKey() }; }
+  /** Stores the user's own keys in a private file. They never leave the server again; the interface only learns whether they are there. */
+  saveKeys(input: unknown): Promise<SourceKeysReady> {
+    const given = keysInputSchema.parse(input);
+    const save = this.savingKeys.catch(() => {}).then(async () => {
+      const next: Record<string, string | undefined> = { ...this.keys, ...Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined)) };
+      // One half of the Adzuna pair is useless alone, so removing one removes both.
+      if (given.adzunaAppId === '' || given.adzunaAppKey === '') next.adzunaAppId = next.adzunaAppKey = undefined;
+      if (!next.joobleKey) next.joobleKey = undefined;
+      if (!next.adzunaAppId !== !next.adzunaAppKey) throw new AppError(400, 'Adzuna needs both: the app ID and the app key.');
+      for (const [name, label, schema] of [['adzunaAppId', 'Adzuna app ID', adzunaAppId], ['adzunaAppKey', 'Adzuna app key', adzunaAppKey], ['joobleKey', 'Jooble key', joobleKey]] as const) {
+        if (next[name] && !schema.safeParse(next[name]).success) throw new AppError(400, `This does not look like ${label.startsWith('A') ? 'an' : 'a'} ${label}. Copy it again.`);
+      }
+      const keys = storedKeysSchema.parse(next);
+      await writeJson(keyFile, keys, this.workspace.dir);
+      if (keys.joobleKey !== this.keys.joobleKey) this.store.saveJoobleAt('');
+      this.keys = keys;
+      return this.keysReady();
+    });
+    this.savingKeys = save;
+    return save;
+  }
   private requireCompany(id: string) { const company = this.store.companies.get(id); if (!company) throw new AppError(404, 'This company is no longer in your list.'); return company; }
   async addCompany(input: unknown): Promise<Company> {
     const { url, name } = z.object({ url: z.string().trim().min(1).max(2000), name: z.string().trim().max(100).optional() }).parse(input);
@@ -690,7 +758,7 @@ export class JobService {
     const blocked = typeof scope === 'string' ? scope : undefined;
     return {
       jobs, run: this.lastRun(), settings, companies: this.store.companies.all(), leads: this.store.leads.all(), prompts: this.prompts(),
-      working: Object.fromEntries(this.working), usedToday: { matches: usage.matches, drafts: usage.drafts }, adzunaReady: !!this.options.adzuna, blocked,
+      working: Object.fromEntries(this.working), usedToday: { matches: usage.matches, drafts: usage.drafts }, ...this.keysReady(), blocked,
       ...(settings.automatic && this.startedAt !== undefined && !blocked && !this.active ? { nextSearchAt: new Date(Math.max(this.nextSearch(), this.now().getTime())).toISOString() } : {}),
     };
   }

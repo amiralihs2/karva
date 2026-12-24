@@ -4,7 +4,8 @@ import { htmlToText } from './text.ts';
 
 type Board = { provider: BoardProvider; slug: string };
 type Row = Record<string, unknown>;
-export type Reader = (url: string) => Promise<string>;
+/** With a body the request is a POST with JSON. */
+export type Reader = (url: string, body?: unknown) => Promise<string>;
 
 /** Its message is written for the user and never contains an address, a key or a response body. */
 export class SourceError extends Error {
@@ -13,15 +14,15 @@ export class SourceError extends Error {
 
 const maxBytes = 15_000_000, timeout = 20_000;
 
-/** GET requests for one search: at most five at a time, with a time and size limit for each. */
+/** Requests for one search: at most five at a time, with a time and size limit for each. */
 export function createReader(options: { signal: AbortSignal; fetch?: typeof fetch }): Reader {
   const { signal, fetch: transport = fetch } = options;
   const waiting: (() => void)[] = [];
   let active = 0;
-  async function get(url: string) {
+  async function get(url: string, body?: unknown) {
     const limit = AbortSignal.timeout(timeout);
     try {
-      const response = await transport(url, { headers: { accept: 'application/json, application/xml;q=0.9, text/xml;q=0.9', 'user-agent': 'Karva/1.0' }, redirect: 'error', signal: AbortSignal.any([signal, limit]) });
+      const response = await transport(url, { headers: { accept: 'application/json, application/xml;q=0.9, text/xml;q=0.9', 'user-agent': 'Karva/1.0', ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }), redirect: 'error', signal: AbortSignal.any([signal, limit]) });
       if (!response.ok) {
         await response.body?.cancel().catch(() => {});
         throw new SourceError(response.status === 404 ? 'There is no job feed at this address.' : response.status === 429 ? 'Too many requests for now. Karva tries again at the next search.' : `The site did not answer correctly (HTTP ${response.status}).`, response.status);
@@ -39,11 +40,11 @@ export function createReader(options: { signal: AbortSignal; fetch?: typeof fetc
       throw new SourceError(limit.aborted ? 'The site took too long to answer.' : 'The site could not be reached.');
     }
   }
-  return async (url) => {
+  return async (url, body) => {
     signal.throwIfAborted();
     // A finished request hands its place straight to the next one, so the count never exceeds the limit.
     if (active >= 5) await new Promise<void>((resolve) => waiting.push(resolve)); else active++;
-    try { signal.throwIfAborted(); return await get(url); } finally { const next = waiting.shift(); if (next) next(); else active--; }
+    try { signal.throwIfAborted(); return await get(url, body); } finally { const next = waiting.shift(); if (next) next(); else active--; }
   };
 }
 

@@ -29,8 +29,8 @@ Profile analysis is a bounded AI SDK structured-output step using the proven SIW
 
 A search needs an accepted profile and at least one approved search track. It runs these steps, one search at a time, and can be cancelled:
 
-1. **Collect** postings from Arbeitnow, Himalayas, Adzuna (with your own keys) and the public job feeds of the companies you follow (Greenhouse, Lever, Ashby, Personio, SmartRecruiters, Recruitee).
-2. **Filter** by track, place and age, without AI. The age limit counts for job sites; a company’s own page lists only open jobs, so those stay as long as the page shows them. The same job from several sources is stored once. Your stage, notes and next step are never overwritten. A job that is posted again after you closed it appears as a new one.
+1. **Collect** postings from Arbeitnow, Himalayas, Adzuna and Jooble (both with your own free keys), the public job feeds of the companies you follow (Greenhouse, Lever, Ashby, Personio, SmartRecruiters, Recruitee) and a fixed list of career sites and job platforms (see [Career sites](#career-sites)).
+2. **Filter** by track, place and age, without AI. The age limit counts for job sites; a company’s own page lists only open jobs, so those stay up to 300 days while the page shows them and move down with age. The same job from several sources is stored once. Your stage, notes and next step are never overwritten. A job that is posted again after you closed it appears as a new one.
 3. **Scout** for more companies and posts with ChatGPT web search, at most once per day (Berlin time), unless you switch it off in Settings. The search uses your search tracks, field of study, skills and languages. Results are suggestions to follow or dismiss.
 4. **Check** the most relevant postings of your active tracks against your accepted facts, up to the daily limit. Every requirement keeps its quote from the posting; the score is calculated by code.
 5. **Write** a CV version and a cover letter for the best new matches, up to the daily limit, or for any job on request. A second request, which can go to another model, checks the text against your facts.
@@ -41,7 +41,18 @@ Drafts must be approved before they can be downloaded as DOCX. An approved versi
 
 LinkedIn and Bundesagentur für Arbeit are never read automatically. Open their search links yourself and paste a posting that interests you. Text you paste for a job Karva already knows replaces the old text, and the job is checked again. Karva does not open the address you paste.
 
-Adzuna is optional. Set `JOB_AGENT_ADZUNA_APP_ID` and `JOB_AGENT_ADZUNA_APP_KEY` in the environment that starts Karva; the keys are not stored by Karva.
+Adzuna and Jooble are optional and need your own free keys. Get them at [developer.adzuna.com](https://developer.adzuna.com) and [de.jooble.org/api/about](https://de.jooble.org/api/about) (the key must be for Germany), read their terms, and enter them in Settings. Karva stores them in `.data/source-keys.json`, readable only by you, and never sends them back to the interface. Karva uses the Adzuna keys only with Adzuna and the Jooble key only with Jooble. `JOB_AGENT_ADZUNA_APP_ID`, `JOB_AGENT_ADZUNA_APP_KEY` and `JOB_AGENT_JOOBLE_KEY` in the environment that starts Karva work too; keys from Settings go first. Jooble allows 100 free requests a day, so Karva asks it at most every three hours, with up to eight requests. Both sites give only a short extract of each posting.
+
+### Career sites
+
+Karva also reads the career sites of large employers, universities, research centres, health companies and a few job platforms. The list is fixed in `src/jobs/feeds/registry.ts`; you can pause or remove a site, but not add another host there. Rules for every site:
+
+- only addresses that its robots.txt allows, no redirects, and one request at a time with a pause of a second;
+- a site is read again only after 6 to 12 hours, also when you start a search yourself. After you change your search tracks or after a problem, one hour is enough;
+- a site that refuses a request (HTTP 401, 403 or 429) is left alone for a day. Settings shows the pause;
+- a job page is opened once and remembered in `workspace.sqlite`, until nothing has asked for it for 90 days.
+
+Reading takes at most six minutes for each search. Sites that did not fit in are read first in the next one, so the first search does not show everything yet. Sites whose terms or robots.txt forbid automatic reading, or where this is undecided, are not built in: Indeed, StepStone, XING, Bundesagentur für Arbeit, EURES, SAP, Siemens and others named in the registry.
 
 ## AI models
 
@@ -97,7 +108,7 @@ npm run probe:sources
 
 Phase 0 stores this app's own credentials under ignored `.data/` with owner-only directory/file permissions on macOS. These files are not encrypted; OS keychain storage and Windows ACL verification remain implementation work. Local eve session history and diagnostics also live under ignored `.eve/`; keep both folders private. Never copy an installation's host identity or credentials to another user's machine. Each person signs in separately.
 
-`workspace.sqlite` stores imported originals, extracted CV text, drafts, immutable accepted versions, analysis activity, jobs, companies, suggestions and document versions. New or dismissed postings without notes or documents are deleted when no source has shown them for 60 days. The server binds only to `127.0.0.1`, checks its exact host, requires a per-launch HttpOnly/SameSite session cookie, and checks the origin of writes. OAuth credentials are never returned to the browser. Keep `.data/` private, and stop the app before making a simple file-copy backup of the database and its SQLite companion files. Backup/restore tooling is not implemented yet.
+`workspace.sqlite` stores imported originals, extracted CV text, drafts, immutable accepted versions, analysis activity, jobs, companies, suggestions, opened job pages and document versions. Your own keys for job sites are in `source-keys.json`; like the credentials, they are not encrypted. New or dismissed postings without notes or documents are deleted when no source has shown them for 60 days. The server binds only to `127.0.0.1`, checks its exact host, requires a per-launch HttpOnly/SameSite session cookie, and checks the origin of writes. OAuth credentials are never returned to the browser. Keep `.data/` private, and stop the app before making a simple file-copy backup of the database and its SQLite companion files. Backup/restore tooling is not implemented yet.
 
 Concurrent token refresh is serialized, and quitting waits for a running one (at most 30 seconds). Karva removes a `credentials.lock` whose process has stopped. No refresh is retried blindly after an ambiguous network result.
 
@@ -105,7 +116,8 @@ Concurrent token refresh is serialized, and quitting waits for a running one (at
 
 - Verify setup on a second independent installation.
 - Verify a complete scheduled search with a real ChatGPT account; so far it is tested with stand-ins for ChatGPT and the job sources.
-- Resolve BA and LinkedIn automatic discovery; Adzuna needs user credentials.
+- Resolve BA and LinkedIn automatic discovery; Adzuna and Jooble need the user's own keys. The Jooble connection follows its documentation and is not yet tested with a real key.
+- Decide about SmartRecruiters: its robots.txt forbids reading the job API, while its documentation calls it public. Until then no further companies on SmartRecruiters are added.
 - Render tailored documents from the real templates and check their layout; PDF export is not implemented. The supplied templates passed the initial edit/render check with actual fonts; private outputs and verification reports are under `.data/documents/`. See [DOCUMENTS.md](DOCUMENTS.md) for generation requirements.
 
 The interface uses native React controls and locally bundled Geist and Oswald fonts. Home supports light and dark modes and displays activity from the local workspace. See [design notes](design/DESIGN.md) for earlier concepts and the current Home design.
