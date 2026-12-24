@@ -5,6 +5,7 @@
   --surface-2: #f1f5f6;
   --surface-hover: #e9eff1;
   --segment: #e8eef0;
+  --segment-active: var(--surface);
   --border: rgb(20 32 42 / 9%);
   --border-strong: rgb(20 32 42 / 16%);
   --text: #14202a;
@@ -130,6 +131,7 @@
     --surface-2: #1a2a33;
     --surface-hover: #20323c;
     --segment: #182630;
+    --segment-active: #2b414d;
     --border: rgb(255 255 255 / 8%);
     --border-strong: rgb(255 255 255 / 16%);
     --text: #e8eef0;
@@ -162,6 +164,7 @@
   --surface-2: #1a2a33;
   --surface-hover: #20323c;
   --segment: #182630;
+  --segment-active: #2b414d;
   --border: rgb(255 255 255 / 8%);
   --border-strong: rgb(255 255 255 / 16%);
   --text: #e8eef0;

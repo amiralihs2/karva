@@ -4,7 +4,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createWorkspaceApp } from '../src/server.ts';
 import { Updater, type RestartKind } from '../src/update.ts';
 import type { WorkspaceService } from '../src/workspace.ts';
-import { dataDir, prepareDataDir, processAlive, writeJson } from '../src/storage.ts';
+import { clearStaleLock, dataDir, prepareDataDir, processAlive, writeJson } from '../src/storage.ts';
 
 process.umask(0o077);
 const dir = await prepareDataDir(dataDir());
@@ -14,12 +14,12 @@ const openInBrowser = (url: string) => {
   const command = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'rundll32' : 'xdg-open';
   spawn(command, process.platform === 'win32' ? ['url.dll,FileProtocolHandler', url] : [url], { stdio: 'ignore' }).on('error', () => {});
 };
+/** A pid may have been reused by an unrelated program, which makes a lock stale. */
+const runs = (pid: number, command: string) => { try { return process.platform === 'win32' || execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }).includes(command); } catch { return false; } };
 try {
   const old = JSON.parse(await readFile(lockPath, 'utf8')) as { pid: number };
-  // The pid may have been reused by an unrelated program, which makes the lock stale.
-  const isKarva = () => { try { return process.platform === 'win32' || execFileSync('ps', ['-p', String(old.pid), '-o', 'command='], { encoding: 'utf8' }).includes('scripts/app.ts'); } catch { return false; } };
   // A second launch reopens the running workspace, waiting for it when it is still starting or building.
-  for (let attempt = 0; processAlive(old.pid) && isKarva(); attempt++) {
+  for (let attempt = 0; processAlive(old.pid) && runs(old.pid, 'scripts/app.ts'); attempt++) {
     const launch = JSON.parse(await readFile(join(dir, 'workspace-launch.json'), 'utf8').catch(() => '{}')) as { url?: string; origin?: string; pid?: number };
     const answering = launch.url && launch.origin && launch.pid === old.pid
       && await fetch(launch.origin, { signal: AbortSignal.timeout(1500) }).then(() => true, () => false);
@@ -44,6 +44,7 @@ async function ensureBuild() {
 const production = process.argv.includes('--production');
 const lock = await open(lockPath, 'wx', 0o600);
 await lock.writeFile(JSON.stringify({ pid: process.pid }));
+await clearStaleLock(dir, pid => pid !== process.pid && processAlive(pid) && runs(pid, 'node'));
 let app: Awaited<ReturnType<typeof createWorkspaceApp>> | undefined;
 let closing: Promise<void> | undefined;
 // Quitting during an update waits for it: stopping halfway would leave a broken version behind.

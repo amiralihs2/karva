@@ -1,6 +1,7 @@
 import type { SearchTrack } from '../domain.ts';
 import type { Company, JobSettings, Posting, SourceReport } from './types.ts';
 import { createReader, list, parseJson, posting, readBoard, type Reader, row, rows, SourceError, str } from './boards.ts';
+import { relevance, wantedTown } from './filter.ts';
 import { htmlToText } from './text.ts';
 
 type Keys = { appId: string; appKey: string };
@@ -17,12 +18,12 @@ function queries(tracks: SearchTrack[], limit: number, german: boolean) {
     ...(german ? tracks.map((track) => track.titleDe ?? '') : []),
     ...[0, 1, 2].flatMap((index) => tracks.map((track) => track.keywords[index] ?? '')),
   ];
-  return [...new Map(all.map((text) => text.replace(/\(.*?\)/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean).map((text) => [text.toLowerCase(), text])).values()].slice(0, limit);
+  return [...new Map(all.map((text) => text.replace(/\([^()]*\)/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean).map((text) => [text.toLowerCase(), text])).values()].slice(0, limit);
 }
 
 /** Runs the queries together; the source only fails when none of them worked. */
-async function each(texts: string[], run: (text: string) => Promise<Posting[]>) {
-  const results = await Promise.allSettled(texts.map(run)), failed = results.filter((result) => result.status === 'rejected');
+async function each<T>(searches: T[], run: (search: T) => Promise<Posting[]>) {
+  const results = await Promise.allSettled(searches.map(run)), failed = results.filter((result) => result.status === 'rejected');
   if (failed.length && failed.length === results.length) throw failed[0]!.reason;
   return unique(results.flatMap((result) => result.status === 'fulfilled' ? result.value : []));
 }
@@ -61,10 +62,17 @@ async function himalayas(read: Reader, tracks: SearchTrack[]) {
   });
 }
 
+/** At most eight requests, because the free daily quota is small. When every track names only towns, each request asks for one of them. */
+function adzunaSearches(tracks: SearchTrack[]) {
+  const texts = queries(tracks, 8, true), towns = [...new Set(tracks.flatMap((track) => track.locations).map(wantedTown))];
+  if (!towns.length || towns.includes(undefined) || tracks.some((track) => !track.locations.length)) return texts.map((what) => ({ what }));
+  return texts.flatMap((what) => towns.map((where) => ({ what, where: where!, distance: '20' }))).slice(0, 8);
+}
+
 async function adzuna(read: Reader, tracks: SearchTrack[], maxAgeDays: number, keys: Keys) {
   try {
-    return await each(queries(tracks, 8, true), async (what) => {
-      const search = new URLSearchParams({ app_id: keys.appId, app_key: keys.appKey, what, results_per_page: '50', max_days_old: String(maxAgeDays), sort_by: 'date' });
+    return await each(adzunaSearches(tracks), async (query) => {
+      const search = new URLSearchParams({ app_id: keys.appId, app_key: keys.appKey, ...query, results_per_page: '50', max_days_old: String(maxAgeDays), sort_by: 'date' });
       const body = row(parseJson(await read(`https://api.adzuna.com/v1/api/jobs/de/search/1?${search}`)));
       return present(rows(body.results).map((job) => {
         const location = row(job.location), area = Array.isArray(location.area) ? location.area.map(str).filter(Boolean) : [];
@@ -88,10 +96,9 @@ async function adzuna(read: Reader, tracks: SearchTrack[], maxAgeDays: number, k
 export async function collect(options: { settings: JobSettings; tracks: SearchTrack[]; companies: Company[]; signal: AbortSignal; fetch?: typeof fetch; adzuna?: Keys }): Promise<{ postings: Posting[]; reports: SourceReport[]; companies: Company[] }> {
   const { settings, companies, signal } = options, tracks = options.tracks.filter((track) => track.enabled);
   const read = createReader(options);
-  const keywords = tracks.flatMap((track) => [
-    track.title, track.titleDe ?? '', ...track.keywords,
-    ...(track.employmentTypes.includes('Working student') ? ['Werkstudent working student'] : []), ...(track.employmentTypes.includes('Internship') ? ['Praktikum intern internship'] : []),
-  ]);
+  // The subject comes first; words like "Werkstudent" would let every student job of a large company push out the data jobs.
+  const keywords = tracks.flatMap((track) => [track.title, track.titleDe ?? '', ...track.keywords]), approved = tracks.map((track) => ({ ...track, approved: true as const }));
+  const fit = (posting: Posting) => relevance(posting, approved, { maxAgeDays: settings.maxAgeDays })?.score ?? 0;
   async function site(source: string, run: () => Promise<Posting[]>): Promise<{ postings: Posting[]; report: SourceReport }> {
     try {
       const postings = await run();
@@ -105,7 +112,7 @@ export async function collect(options: { settings: JobSettings; tracks: SearchTr
   async function board(company: Company): Promise<{ company: Company; postings: Posting[] }> {
     const { error: _, ...known } = company, checkedAt = new Date().toISOString();
     try {
-      const { postings, open } = await readBoard(company, company, read, keywords);
+      const { postings, open } = await readBoard(company, company, read, keywords, fit);
       return { company: { ...known, checkedAt, openJobs: open }, postings };
     } catch (error) {
       signal.throwIfAborted();

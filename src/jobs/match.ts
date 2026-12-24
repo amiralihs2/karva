@@ -4,25 +4,49 @@ import type { Ask } from '../ai.ts';
 import type { Fact, SearchTrack } from '../domain.ts';
 import { containsQuote } from '../evidence.ts';
 import { trackNames } from '../facts.ts';
+import { redactContact } from './docx.ts';
 import { type Job, type Match, type MatchOutput, matchOutputSchema } from './types.ts';
 
-/** Changes when the accepted facts change, so older matches can be marked as out of date. */
-export const profileKey = (facts: Fact[]) => createHash('sha256').update(JSON.stringify(
-  facts.filter(fact => fact.status === 'accepted').map(fact => [fact.id, fact.value]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))).digest('hex').slice(0, 32);
-
-const contactLabel = /\b(?:e-?mail|phone|telephone|telefon|mobile (?:number|phone)|handy(?:nummer)?|address|adresse|anschrift|date of birth|birth ?(?:date|day)|geburts\w+|linkedin|github|website|full name|first name|last name|surname|nachname|vorname)\b/i;
-const contactText = /[\w.+-]+@[\w-]+\.[\w.-]+|(?:https?:\/\/|www\.)\S+|\b(?:linkedin|github|gitlab|xing)\.com\/\S+|\+\d[\d\s()/-]{7,}\d|\b0\d{2,4}[\s/-]?\d{4,}\b/gi;
 const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const hidden = '[removed]';
+// Only a label that is nothing but a contact field; "GitHub traffic dashboard" and "Website analytics" are work.
+const contactLabel = /^(?:my |your |personal |private |home |postal |current |mobile |public )*(?:e-?mail|phone|telephone|telefon(?:nummer)?|mobile|handy(?:nummer)?|address|adresse|anschrift|wohnort|date of birth|birth ?(?:date|day|place)|geburts(?:datum|tag|ort)|linkedin|github|gitlab|xing|website|homepage|full name|first name|last name|surname|name|nachname|vorname|contact|kontakt)(?: (?:address|number|profile|page|url|link|account|name|details|data))?s?\W*$/i;
+/** Questions whose answer is about the person and not about work. Permits and moving matter for a job, so they stay. */
+const privateTopic = /\b(?:date of birth|birth ?(?:date|day|place)|born|geburts\w*|geboren|how old|wie alt|nationalit\w*|staats(?:angehörig|bürger)\w*|citizenship|marital|married|familienstand|verheiratet|your children|ihre kinder|deine kinder)\b/i;
+const jobTopic = /\b(?:permit|visa|visum|arbeitserlaubnis|aufenthalt\w*|relocat\w*|umzug|umziehen)\b/i;
+
+/** Spellings of a name as people write it, so the surname Winter does not remove "winter sales". */
+function nameForms(name: string) {
+  const parts = name.trim().split(/\s+/), lower = !/\p{Lu}/u.test(name);
+  const title = (word: string) => word.toLowerCase().replace(/(?<!\p{L})\p{L}/gu, letter => letter.toUpperCase());
+  // "von" and "der" inside a name are ordinary words elsewhere.
+  const words = [parts.join(' '), ...parts.filter(part => part.length > 2 && (lower || /^\p{Lu}/u.test(part)))];
+  return words.flatMap(word => [...(lower ? [] : [word]), title(word), word.toUpperCase()]);
+}
 
 /** Accepted facts that say something about work, with the person's name and contact data taken out. */
 export function shareableFacts(facts: Fact[]) {
   const accepted = facts.filter(fact => fact.status === 'accepted');
-  const names = accepted.filter(fact => fact.category === 'identity' && /\bname\b/i.test(fact.label)).flatMap(fact => [fact.value.trim(), ...fact.value.trim().split(/\s+/).filter(part => part.length > 2)]);
-  const name = names.length ? new RegExp(`(?<![\\p{L}\\d])(?:${names.sort((a, b) => b.length - a.length).map(literal).join('|')})(?![\\p{L}\\d])`, 'giu') : undefined;
-  const clean = (text: string) => { const plain = text.replace(contactText, '[removed]'); return name ? plain.replace(name, '[removed]') : plain; };
-  return accepted.filter(fact => fact.category !== 'identity' && (fact.category === 'skill' || !contactLabel.test(fact.label)))
-    .map(fact => ({ id: fact.id, category: fact.category, label: clean(fact.label), value: clean(fact.value), fields: fact.fields?.map(field => ({ label: field.label, value: clean(field.value) })) }));
+  const names = [...new Set(accepted.filter(fact => fact.category === 'identity' && /\bname\b/i.test(fact.label) && fact.value.trim()).flatMap(fact => nameForms(fact.value)))];
+  const name = names.length ? new RegExp(`(?<![\\p{L}\\d])(?:${names.sort((a, b) => b.length - a.length).map(literal).join('|')})(?![\\p{L}\\d])`, 'gu') : undefined;
+  const clean = (text: string) => { const plain = redactContact(text); return name ? plain.replace(name, hidden) : plain; };
+  const empty = (text: string) => !/[\p{L}\p{N}]/u.test(text.replaceAll(hidden, ''));
+  const work = (fact: Fact) => fact.category === 'skill' || !(contactLabel.test(fact.label.trim()) && (!['experience', 'education'].includes(fact.category) || !/\s/.test(fact.value.trim())))
+    && !(fact.category === 'answer' && privateTopic.test(fact.label) && !jobTopic.test(fact.label));
+  return accepted.filter(fact => fact.category !== 'identity' && work(fact))
+    .map(fact => ({ id: fact.id, category: fact.category, label: clean(fact.label), value: clean(fact.value), fields: fact.fields?.map(field => ({ label: field.label, value: clean(field.value) })).filter(field => !empty(field.value)) }))
+    .filter(fact => !empty(fact.value));
 }
+
+/**
+ * Changes when something changes that ChatGPT reads about the person, so older checks and documents can be marked as out of date.
+ * An e-mail address or a phone number is never sent, so a new one keeps every check. The name and, for example, a work permit count, because documents use them.
+ */
+export const profileKey = (facts: Fact[]) => createHash('sha256').update(JSON.stringify([
+  ...shareableFacts(facts).map(fact => [fact.id, fact.value]),
+  ...facts.filter(fact => fact.status === 'accepted' && fact.category === 'identity' && (/\bname\b/i.test(fact.label) || !contactLabel.test(fact.label.trim())) && redactContact(fact.value) === fact.value).map(fact => [fact.id, fact.value]),
+].sort(([a], [b]) => a! < b! ? -1 : a! > b! ? 1 : 0))).digest('hex').slice(0, 32);
 
 export const activeTracks = (tracks: SearchTrack[]) => tracks.filter(track => track.enabled && track.approved);
 
@@ -62,7 +86,10 @@ function quoted(texts: string[], quote: string) {
 const same = (text: string) => typography(text).toLowerCase().replace(/[^\p{L}\p{N}+#]+/gu, ' ').trim();
 const unique = <T>(items: T[], key: (item: T) => string) => { const seen = new Set<string>(); return items.filter(item => !seen.has(key(item)) && seen.add(key(item))); };
 
-/** Keeps only what can be proven: real quotes from this posting and existing facts of this person. */
+/**
+ * Keeps only what can be proven: real quotes from this posting and existing facts of this person.
+ * `dropped` counts what could not be proven and speaks against the job, so that a reworded quote never makes a match look better.
+ */
 export function verifyMatch(output: Pick<MatchOutput, 'requirements' | 'blockers'>, job: Pick<Job, 'title' | 'location' | 'description'>, factIds: Set<string>) {
   const texts = [job.description, job.title, job.location].map(typography);
   const requirements = unique(output.requirements.filter(item => item.requirement.trim() && quoted(texts, item.quote)), item => same(item.requirement)).map(item => {
@@ -71,7 +98,9 @@ export function verifyMatch(output: Pick<MatchOutput, 'requirements' | 'blockers
     if (item.status !== 'unknown' && !ids.length) return { ...item, status: 'unknown' as const, factIds: [], note: 'Your profile has no proof for this. Please check it yourself.' };
     return { ...item, factIds: item.status === 'unknown' ? [] : ids };
   });
-  return { requirements, blockers: unique(output.blockers.filter(item => item.reason.trim() && quoted(texts, item.quote)), item => same(item.quote)) };
+  const blockers = output.blockers.filter(item => item.reason.trim() && quoted(texts, item.quote)), kept = new Set(requirements.map(item => same(item.requirement)));
+  const dropped = unique(output.requirements.filter(item => item.requirement.trim() && item.importance === 'must' && item.status !== 'met' && !kept.has(same(item.requirement))), item => same(item.requirement)).length + output.blockers.length - blockers.length;
+  return { requirements, blockers: unique(blockers, item => same(item.quote)), ...(dropped ? { dropped } : {}) };
 }
 
 const weight = { must: 2, nice: 1 }, worth = { met: 1, partly: 0.5, unknown: 0.3, gap: 0 };
@@ -81,15 +110,17 @@ const weight = { must: 2, nice: 1 }, worth = { met: 1, partly: 0.5, unknown: 0.3
  * So a posting about which nothing is known gets 30 and stays a "maybe".
  * - skip: a hard blocker (score at most 20, so it also sorts last), or a score below 40 where real gaps make up at least a third of the weight.
  * - apply: 70 or more, from at least three requirements of which at least half of the weight is met or partly met.
- * - maybe: everything else. Fewer than three requirements can never reach "apply"; the score stops at 69 so that both tell the same story.
+ * - maybe: everything else. The score then stops at 69, so that both tell the same story. "Apply" is never possible with fewer than three requirements,
+ *   with a "must" that facts show to be missing (for example German B1 when C1 is asked), or when something against the job could not be checked.
  */
-export function rate({ requirements, blockers }: Pick<MatchOutput, 'requirements' | 'blockers'>): Pick<Match, 'score' | 'verdict'> {
+export function rate({ requirements, blockers, dropped }: Pick<MatchOutput, 'requirements' | 'blockers'> & Pick<Match, 'dropped'>): Pick<Match, 'score' | 'verdict'> {
   const sum = (items: MatchOutput['requirements'], value = (_: MatchOutput['requirements'][number]) => 1) => items.reduce((total, item) => total + weight[item.importance] * value(item), 0);
   const total = sum(requirements), share = (...status: string[]) => total ? sum(requirements.filter(item => status.includes(item.status))) / total : 0;
   const score = Math.round(100 * (total ? sum(requirements, item => worth[item.status]) / total : worth.unknown));
   if (blockers.length) return { score: Math.min(score, 20), verdict: 'skip' };
   if (score < 40 && share('gap') >= 1 / 3) return { score, verdict: 'skip' };
-  if (score >= 70 && requirements.length >= 3 && share('met', 'partly') >= 0.5) return { score, verdict: 'apply' };
+  const failed = !!dropped || requirements.some(item => item.importance === 'must' && item.status === 'gap');
+  if (score >= 70 && !failed && requirements.length >= 3 && share('met', 'partly') >= 0.5) return { score, verdict: 'apply' };
   return { score: Math.min(score, 69), verdict: 'maybe' };
 }
 

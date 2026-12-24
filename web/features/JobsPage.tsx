@@ -3,12 +3,12 @@ import { ArrowUpRight, Bookmark, BookmarkCheck, ChevronDown, LoaderCircle, Plus,
 import type { SearchTrack } from '../../src/domain.ts';
 import type { JobsSnapshot, JobSummary, Lead } from '../../src/jobs/types.ts';
 import { trackNames } from '../../src/facts.ts';
-import { AddJob, useAddJob, type JobInput } from '../components/AddJob.tsx';
-import { JobMeta, OtherSites, Score, useShown, VerdictBadge } from '../components/JobParts.tsx';
+import { AddJob, useAddJob } from '../components/AddJob.tsx';
+import { JobMeta, OldChecks, OtherSites, Score, useShown, VerdictBadge } from '../components/JobParts.tsx';
 import { focusSoon, Notice, PageIntro } from '../components/Primitives.tsx';
 import { SearchStatus } from '../components/SearchStatus.tsx';
 import { api } from '../api.ts';
-import { ago, counted, inView, searchJobs, stageLabels, webUrl, type JobView } from '../jobs.ts';
+import { ago, counted, inView, scoutShares, searchJobs, stageLabels, webUrl, type JobInput, type JobView } from '../jobs.ts';
 import type { JobsController } from '../useJobs.ts';
 import type { WorkspaceController } from '../useWorkspace.ts';
 
@@ -40,14 +40,14 @@ function JobRow({ job, jobs, working, undo, onDismiss, onRestore }: { job: JobSu
 function Leads({ leads, jobs, onAdd }: { leads: Lead[]; jobs: JobsController; onAdd: (job: Partial<JobInput>) => void }) {
   const open = leads.filter(lead => lead.status !== 'dismissed').sort((a, b) => Number(a.status !== 'new') - Number(b.status !== 'new') || b.foundAt.localeCompare(a.foundAt));
   const { count, more } = useShown(pageSize, 'leads');
-  if (!open.length) return <p className="card-empty lead-empty">Nothing here yet. Once a day, ChatGPT searches the web for companies that hire in your field and for hiring posts. You choose what to follow.</p>;
+  if (!open.length) return <p className="card-empty lead-empty">Nothing here yet. Scout finds companies that hire in your field and hiring posts, up to once a day. You choose what to follow. {scoutShares}</p>;
   const answer = (lead: Lead, action: 'follow' | 'dismiss') => jobs.act(`lead:${lead.id}`, () => api<Lead>(`/leads/${lead.id}`, { method: 'POST', body: { action } })).then(done => { if (done) focusSoon(action === 'follow' ? `lead-${lead.id}` : 'list-title'); });
-  return <><p className="card-empty lead-empty">ChatGPT found these on the web. Follow a company and Karva reads its job page in every search.</p>
+  return <><p className="card-empty lead-empty">Scout found these companies and posts on the web. Follow a company and Karva reads its job page in every search.</p>
     <ul className="rows">{open.slice(0, count).map(lead => { const url = webUrl(lead.url), busy = jobs.busy(`lead:${lead.id}`), error = jobs.error(`lead:${lead.id}`), company = lead.kind === 'company'; const title = lead.title || lead.company;
       return <li key={lead.id} id={`lead-${lead.id}`} tabIndex={-1} className="lead-item"><div className="job-text"><strong>{title}</strong>
         <p className="job-meta"><span>{company ? 'Company' : 'Hiring post'}</span>{lead.company !== title ? <span>{lead.company}</span> : null}{lead.location ? <span>{lead.location}</span> : null}{lead.board ? <span>{counted(lead.board.openJobs, 'open job')}</span> : null}<span>found {ago(lead.foundAt)}</span></p>
         <p className="job-why">{lead.reason}</p>
-        {lead.seenInSearch ? null : <p className="job-why unsure">Check this link yourself. It wasn’t in the search results, so it may be wrong.</p>}
+        {lead.seenInSearch ? null : <p className="job-why unsure">Karva couldn’t confirm this link. Check it yourself.</p>}
         {company && !lead.board && lead.status === 'new' ? <p className="job-why">Karva can’t read this company’s job page. Open it and paste jobs you like.</p> : null}
         {error ? <p className="job-why failed" role="alert">{error}</p> : null}</div>
         <div className="actions">{lead.status === 'followed' ? <span className="badge approved">Following</span> : lead.board ? <button className="button secondary small" disabled={busy} onClick={() => { void answer(lead, 'follow'); }} aria-label={`Follow ${lead.company}`}>{busy ? <LoaderCircle className="spin" /> : <Plus />}Follow company</button> : null}
@@ -115,7 +115,8 @@ export function JobsPage({ controller, jobs, start, returnTo }: { controller: Wo
     <PageIntro title="Jobs">Jobs that fit your profile, best first.</PageIntro>
     <LoadProblem jobs={jobs} />
     <SearchStatus jobs={jobs} snapshot={snapshot} workspace={workspace} />
+    <OldChecks snapshot={snapshot} />
     <div className="columns jobs"><JobList snapshot={snapshot} jobs={jobs} tracks={tracks} start={start} returnTo={returnTo} onAdd={adding.show} /><OtherSites tracks={tracks} onAdd={() => adding.show()} /></div>
-    {adding.open ? <AddJob value={adding.value} onChange={adding.setValue} jobs={jobs} onClose={adding.close} /> : null}
+    {adding.value ? <AddJob value={adding.value} onChange={adding.setValue} jobs={jobs} onClose={adding.close} onDone={adding.done} /> : null}
   </div>;
 }

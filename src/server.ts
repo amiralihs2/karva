@@ -41,7 +41,7 @@ async function jobRoutes(jobs: JobService, request: IncomingMessage, response: S
   const item = /^(GET|POST|PATCH|DELETE) \/(jobs|drafts|companies|leads|prompts)\/([a-z0-9-]{1,60})(?:\/(match|draft|approve|default|cv\.docx|letter\.docx))?$/.exec(route);
   if (!item) return false;
   const [, method, area, id, action = ''] = item;
-  // Only the built-in writing styles have a readable id.
+  // Only the built-in writing prompts have a readable id.
   if (area !== 'prompts' && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) return false;
   switch (`${method} ${area} ${action}`.trim()) {
     case 'GET jobs': reply(response, 200, jobs.detail(id)); return true;

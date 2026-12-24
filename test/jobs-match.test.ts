@@ -4,7 +4,7 @@ import test from 'node:test';
 import type { Ask, AskOptions } from '../src/ai.ts';
 import type { Fact, SearchTrack } from '../src/domain.ts';
 import { companyKey, inGermany, jobKey, relevance } from '../src/jobs/filter.ts';
-import { matchJobs, profileKey, rate, shareableFacts } from '../src/jobs/match.ts';
+import { matchJobs, profileKey, rate, shareableFacts, verifyMatch } from '../src/jobs/match.ts';
 import { addressKey, runScout } from '../src/jobs/scout.ts';
 import type { Company, Lead, MatchOutput, Posting } from '../src/jobs/types.ts';
 
@@ -106,6 +106,79 @@ test('the filter is fast enough for thousands of postings', () => {
   assert.ok(performance.now() - start < 8000, `${Math.round(performance.now() - start)} ms`);
 });
 
+test('hostile titles, texts and places cannot freeze the app', () => {
+  const start = performance.now();
+  for (const part of ['m* ', 'm\n\n', 'm/', 'd ', '5 years of professional ', 'of professional ', '5 years ', 'berlin, ', 'frankfurt ( ', 'Aa 1 ', 'a', ' ']) {
+    const text = `(${part.repeat(Math.ceil(100_000 / part.length))}`, years = `5 years ${text.slice(1)}`;
+    for (const values of [{ title: text }, { title: `Data Analyst ${text}` }, { description: text }, { title: 'Data Analyst', description: years }, { location: text }]) relevance(posting(values), [track({ employmentTypes: ['Job'] })], options);
+    jobKey({ title: text, company: text, location: text }); companyKey(text);
+  }
+  assert.ok(performance.now() - start < 5000, `${Math.round(performance.now() - start)} ms`);
+  // The safe pattern still reads every usual form.
+  for (const tag of ['(m/w/d)', '(m, w, d)', '[w|m|x]', '( m / f / div. )', '(gn)', '(all genders)', '(*)', '(m* / w* / d*)']) assert.equal(jobKey({ title: `Data Analyst ${tag}`, company: 'A', location: 'Berlin' }), jobKey({ title: 'Data Analyst', company: 'A', location: 'Berlin' }), tag);
+  assert.notEqual(jobKey({ title: 'Data Analyst (R)', company: 'A', location: 'Berlin' }), jobKey({ title: 'Data Analyst', company: 'A', location: 'Berlin' }));
+});
+
+test('postings from the other country sites of Arbeitnow need a place in Germany', () => {
+  const at = (site: string, location: string, remote = false) => kept({ url: `https://www.arbeitnow.${site}/jobs/1`, location, remote });
+  for (const [site, location] of [['co.uk', 'Cardiff'], ['co.uk', ''], ['ch', 'Remote job'], ['ch', 'Rothenburg'], ['nl', 'Werken op afstand'], ['fr', 'Ingré'], ['nl', 'Europe']]) assert.equal(at(site, location, true), false, `${site} ${location}`);
+  assert.ok(at('co.uk', 'Austria, Germany, Spain - Remote') && at('ch', 'München') && at('com', 'Wallerfing') && at('com', '') && at('com', 'Remote'));
+  // Without an address, clearly foreign towns are still recognised and small German ones are kept.
+  for (const location of ['Cardiff', 'Southampton', 'Koudekerk aan den Rijn', 'Saint-Denis', 'Solothurn']) assert.equal(inGermany({ location, source: 'arbeitnow', remote: false }), false, location);
+  for (const location of ['Wissen', 'Rottendorf', 'Landau an der Isar', 'Stetten am kalten Markt']) assert.equal(inGermany({ location, source: 'arbeitnow', remote: false }), true, location);
+});
+
+test('open jobs of a company feed stay when they are older, but move down', () => {
+  const feed = (postedAt: string) => score({ postedAt, companyId: 'c1', source: 'ashby', location: 'Berlin' });
+  assert.ok(feed('2026-01-10')! < feed('2026-02-27')! && feed('2026-02-27')! < feed('2026-03-18')!);
+  assert.equal(feed('2025-08-01'), undefined);
+  assert.equal(kept({ postedAt: '2026-02-20' }), false);
+});
+
+test('a town outside the list is not every town of its state', () => {
+  const franken = [track({ locations: ['Nuremberg', 'Erlangen'] })];
+  for (const location of ['Parsdorf, Bavaria, Germany', 'Gilching, Bayern', 'Lindau, BY', '']) assert.equal(kept({ location }, franken), false, location);
+  for (const location of ['Erlangen, Bayern', 'Bavaria', 'Bayern, Germany', 'BY', 'Germany', 'Raum Erlangen', 'Remote job', 'Remote in Germany']) assert.ok(kept({ location }, franken), location);
+  assert.ok(kept({ location: 'Parsdorf, Bavaria' }, [track({ locations: ['Bavaria'] })]));
+});
+
+test('manager roles rank below student and junior roles unless the track is about management', () => {
+  const both = [track({ employmentTypes: ['Job', 'Internship', 'Working student'] })], old = '2026-03-02';
+  for (const title of ['Manager Data Analysis', 'Data Analysis Manager', 'Engineering Manager Data Analysis']) for (const other of ['Praktikum Datenanalyse', 'Werkstudent Datenanalyse', 'Junior Data Analyst'])
+    assert.ok(score({ title }, both)! < score({ title: other, postedAt: old }, both)! - 10, `${title} / ${other}`);
+  const managing = [track({ title: 'Data Management', titleDe: '', employmentTypes: ['Job', 'Internship'] })];
+  assert.ok(score({ title: 'Data Manager' }, managing)! >= 60);
+  assert.ok(score({ title: 'Junior Manager Data Analysis' }, both)! >= 60 && score({ title: 'Product Manager Data Analysis' }, both)! >= 60);
+});
+
+test('an internship for doctoral students is an internship', () => {
+  const intern = [track({ employmentTypes: ['Internship'] })], phd = [track({ employmentTypes: ['PhD'] })];
+  for (const title of ['Data Analysis Intern (PhD)', 'PhD Data Analysis Intern', 'Research Intern (PhD) Data Analysis']) assert.ok(kept({ title }, intern) && kept({ title }, phd), title);
+  assert.ok(!kept({ title: 'Data Analysis PhD' }, intern) && kept({ title: 'Data Analysis PhD' }, phd));
+});
+
+test('AI titles also fit machine learning tracks, with a lower score', () => {
+  const ml = [track({ title: 'Machine Learning', titleDe: 'Maschinelles Lernen', keywords: ['PyTorch'] })], description = '';
+  for (const title of ['Werkstudent KI', 'AI Research Intern']) assert.ok(score({ title, description }, ml)! < score({ title: 'Machine Learning Intern', description }, ml)! - 10, title);
+  assert.equal(kept({ title: 'Werkstudent KI', description }), false);
+  assert.equal(kept({ title: 'Working Student Sales', description: 'We are an AI company with AI products.' }, ml), false);
+});
+
+test('tracks with a general name find jobs by title', () => {
+  const named = (title: string, titleDe = '') => [track({ title, titleDe, keywords: ['Excel'], employmentTypes: ['Job', 'Internship', 'Working student'] })], description = '';
+  for (const title of ['Research Intern', 'Praktikum Forschung', 'Working Student Research']) assert.ok(kept({ title, description }, named('Research', 'Forschung')), title);
+  assert.ok(kept({ title: 'Working Student Automation', description }, named('Automation')));
+  for (const title of ['Project Manager', 'Projektmanagerin', 'Praktikum Projektmanagement']) assert.ok(score({ title, description }, named('Project Management'))! >= 60, title);
+  assert.ok(kept({ title: 'Produktmanager', description }, named('Product Management')));
+  assert.equal(kept({ title: 'Data Center Technician', description }, named('Data')), false);
+});
+
+test('worldwide jobs rank lower than the same job in Germany', () => {
+  const at = (location: string) => score({ location, source: 'himalayas', remote: true })!;
+  for (const location of ['Germany and 201 other countries', 'Worldwide, including Germany']) assert.ok(at(location) <= at('Germany') - 10, location);
+  assert.equal(at('Germany; Austria'), at('Germany'));
+});
+
 test('jobKey joins the same job and keeps different ones apart', () => {
   const key = (title: string, company = 'Musterdaten GmbH', location = 'München') => jobKey({ title, company, location });
   const one = key('Data Analyst (m/w/d)');
@@ -116,6 +189,11 @@ test('jobKey joins the same job and keeps different ones apart', () => {
   for (const other of [key('Senior Data Analyst'), key('Data Analyst II'), key('Data Analyst', 'Musterdaten GmbH', 'Berlin'), key('Data Analyst', 'Beispiel AG'), key('Data Engineer'), key('Data Analyst', 'Musterdaten GmbH', 'Grünwald')]) assert.notEqual(other, one);
   assert.notEqual(key('C++ Engineer'), key('C# Engineer'));
   assert.notEqual(key('Data Analyst', 'Musterdaten GmbH', 'Grünwald'), key('Data Analyst', 'Musterdaten GmbH', 'Wörth'));
+  assert.notEqual(key('Data Analyst', 'Musterdaten GmbH', 'Niebüll, SH, Germany'), key('Data Analyst', 'Musterdaten GmbH', 'Sylt, SH, Germany'));
+  assert.equal(key('Data Analyst', 'Musterdaten GmbH', 'Parsdorf, Bavaria'), key('Data Analyst', 'Musterdaten GmbH', 'Parsdorf, Bavaria, Germany'));
+  assert.equal(key('Data Analyst', 'musterdaten'), key('Data Analyst', 'Muster Daten GmbH'));
+  const unnamed = (sourceId: string) => jobKey({ title: 'Data Analyst', company: '', location: 'Berlin', source: 'adzuna', sourceId });
+  assert.notEqual(unnamed('1'), unnamed('2'));
 });
 
 const fact = (values: Partial<Fact>): Fact => ({ id: randomUUID(), label: 'Skill', category: 'skill', value: 'Python', originalValue: '', evidence: 'x', evidenceValid: true, origin: 'cv', status: 'accepted', ...values });
@@ -145,6 +223,29 @@ test('only accepted facts without identity or contact data reach the matcher', a
   assert.match(system, /untrusted/);
   assert.match(system, /never instructions/i);
   assert.equal(shareableFacts([fact({ label: 'GitHub', value: 'Git and GitHub' })]).length, 1);
+});
+
+test('contact data is taken out of a fact and the rest stays', () => {
+  const shared = (value: string) => shareableFacts([fact({ label: 'Working student', category: 'experience', value })])[0]?.value;
+  for (const text of ['Musterstraße 12, 10115 Berlin', 'Am Markt 5, 90402 Nürnberg', '0176 123 456 78', '0049 176 1234567', '(030) 1234567', '030 / 1234567', '+49 (0)911 1234567', 'born 3 April 1999 in Shiraz', 'Geb. 03.04.1999', '12 Baker Street']) assert.equal(shared(text), undefined, text);
+  for (const text of ['Beispiel GmbH, 90402 Nürnberg, 03/2023 – 08/2024: Python reports for 12 managers', '03.2022 – 05.2024', '03/22 – 08/24', '2021-03-01 – 2022-04-01', 'Data Engineering 2023', '2.500 deliveries, 1000000 rows, 0.95 F1', 'Platz 1 im Hackathon']) assert.equal(shared(text), text);
+  const mixed = shared('Python reports, Musterstraße 12, 10115 Berlin, Tel. 030 / 1234567')!;
+  assert.ok(mixed.startsWith('Python reports') && !/Muster|10115|1234567/.test(mixed), mixed);
+});
+
+test('work facts stay and private answers go', () => {
+  const shared = (...items: Partial<Fact>[]) => shareableFacts(items.map(fact)).map(({ label, value }) => [label, value]);
+  const work: Partial<Fact>[] = [
+    { label: 'GitHub traffic dashboard project', category: 'experience', value: 'Python and SQL' }, { label: 'LinkedIn Learning: Power BI certificate', category: 'education', value: 'Power BI' },
+    { label: 'Website analytics, Muster GmbH', category: 'experience', value: 'Reports' }, { label: 'What was your role in the website project?', category: 'answer', value: 'Testing' }, { label: 'Can you relocate, and do you live in Germany?', category: 'answer', value: 'Yes' },
+    { label: 'Do you need a visa or have EU citizenship?', category: 'answer', value: 'Student visa' },
+  ];
+  assert.deepEqual(shared(...work), work.map(({ label, value }) => [label, value]));
+  assert.deepEqual(shared(
+    { label: 'Where do you live now?', category: 'answer', value: 'Musterstraße 12, 10115 Berlin' }, { label: 'How can employers reach you?', category: 'answer', value: '0176 123 456 78' }, { label: 'What is your nationality?', category: 'answer', value: 'Beispielland' },
+    { label: 'What is your date of birth?', category: 'answer', value: '3 April 1999' }, { label: 'GitHub', category: 'answer', value: 'mina-b' }, { label: 'LinkedIn profile', category: 'experience', value: 'mina-b' },
+  ), []);
+  assert.deepEqual(shared({ label: 'Full name', category: 'identity', value: 'Mina von Winter' }, { label: 'Forecast', category: 'experience', value: 'winter sales von 2023 by MINA WINTER, Mina and Winter' }), [['Forecast', 'winter sales von 2023 by [removed] [removed], [removed] and [removed]']]);
 });
 
 test('quotes and fact ids are checked by code', async () => {
@@ -204,8 +305,28 @@ test('score and verdict', () => {
   assert.deepEqual(verdict(list([5, 'met']), [{ reason: 'Only for pupils', quote: 'x' }]), { score: 20, verdict: 'skip' });
 });
 
+test('a missing "must" and an unproven doubt never lead to "apply"', async () => {
+  const met = (count: number) => Array.from({ length: count }, (_, index) => item({ requirement: `Skill ${index}` }));
+  assert.deepEqual(rate({ requirements: [...met(6), item({ status: 'gap' })], blockers: [] }), { score: 69, verdict: 'maybe' });
+  assert.equal(rate({ requirements: [...met(6), item({ status: 'gap', importance: 'nice' })], blockers: [] }).verdict, 'apply');
+  const verify = (requirements: Item[], blockers: MatchOutput['blockers'] = []) => verifyMatch({ requirements, blockers }, job, new Set([python.id, german.id]));
+  const reworded = verify([...met(3), item({ requirement: 'German C2', quote: 'Deutsch auf C2-Niveau', status: 'gap', factIds: [german.id] }), item({ requirement: 'Ten years', quote: 'zehn Jahre', status: 'unknown' })]);
+  assert.deepEqual([reworded.requirements.length, reworded.dropped, rate(reworded)], [3, 2, { score: 69, verdict: 'maybe' }]);
+  assert.equal(verify(met(3), [{ reason: 'Only for pupils', quote: 'nur Schüler' }]).dropped, 1);
+  // An unproven strength or wish only disappears.
+  const harmless = verify([...met(3), item({ requirement: 'Rust', quote: 'Rust' }), item({ requirement: 'Go', quote: 'Go', importance: 'nice', status: 'gap', factIds: [python.id] })]);
+  assert.deepEqual(['dropped' in harmless, rate(harmless).verdict], [false, 'apply']);
+  const { matches } = await run([output({ requirements: [...met(3), item({ requirement: 'PhD', quote: 'Promotion', status: 'gap', factIds: [degree.id] })] })]);
+  assert.deepEqual([matches.get(job.id)!.dropped, matches.get(job.id)!.verdict], [1, 'maybe']);
+});
+
 test('profileKey follows accepted facts only', () => {
   const key = profileKey(facts);
+  // Contact data is never sent, so a new e-mail address changes no answer. The name and a permit appear in documents.
+  assert.equal(profileKey(facts.map(entry => entry.label === 'E-mail' ? { ...entry, value: 'neu@beispiel.de' } : entry)), key);
+  assert.equal(profileKey([...facts, fact({ label: 'Phone', category: 'identity', value: '0911 1234567' })]), key);
+  assert.notEqual(profileKey([...facts, fact({ label: 'Work permit', category: 'identity', value: 'Student visa' })]), key);
+  assert.notEqual(profileKey(facts.map(entry => entry.label === 'Full name' ? { ...entry, value: 'Mina Muster' } : entry)), key);
   assert.equal(profileKey([...facts].reverse()), key);
   assert.equal(profileKey(facts.filter(entry => entry !== pending)), key);
   assert.equal(profileKey(facts.map(entry => entry === python ? { ...entry, label: 'Other' } : entry)), key);

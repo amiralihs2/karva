@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { ArrowUpRight, ChevronDown } from 'lucide-react';
 import type { SearchTrack } from '../../src/domain.ts';
-import type { JobSummary, Stage } from '../../src/jobs/types.ts';
+import type { JobsSnapshot, JobSummary, Stage } from '../../src/jobs/types.ts';
 import { trackNames } from '../../src/facts.ts';
-import { applicationStages, dueState, isFresh, jobAge, searchLinks, stageLabels, verdictBadges } from '../jobs.ts';
+import { applicationStages, dueState, hasOldChecks, isFresh, jobAge, searchLinks, stageLabels, verdictBadges } from '../jobs.ts';
 import type { JobsController } from '../useJobs.ts';
+import { Notice } from './Primitives.tsx';
 
 type Verdict = keyof typeof verdictBadges;
 export function Score({ match, large }: { match?: { score: number; verdict: Verdict }; large?: boolean }) {
@@ -20,6 +21,9 @@ export function JobMeta({ job }: { job: JobSummary }) {
 export function DueBadge({ date }: { date: string }) {
   const { label, due } = dueState(date);
   return <span className={`badge ${due ? 'warning' : ''}`}>{label}</span>;
+}
+export function OldChecks({ snapshot }: { snapshot: JobsSnapshot }) {
+  return hasOldChecks(snapshot.jobs) ? <Notice>Your profile changed, so some checks are old. {snapshot.settings.matchesPerDay ? 'Karva checks these jobs again in the next search.' : 'Open a job to check it again.'}</Notice> : null;
 }
 
 /** A menu instead of dragging, so moving an application works the same with mouse, keyboard and touch. */

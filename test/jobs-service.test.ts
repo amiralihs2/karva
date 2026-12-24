@@ -1,10 +1,10 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { Ask, AskOptions } from '../src/ai.ts';
+import { createAsk, type Ask, type AskOptions } from '../src/ai.ts';
 import type { Profile } from '../src/domain.ts';
 import { readCv } from '../src/documents.ts';
 import { cvParagraphs } from '../src/jobs/docx.ts';
@@ -12,8 +12,8 @@ import { attachment, JobService, keptFindings, senderDetails } from '../src/jobs
 import { JobStore } from '../src/jobs/store.ts';
 import type { Company, Draft, Job, JobDetail, JobsSnapshot, Lead, WritingPrompt } from '../src/jobs/types.ts';
 import { createWorkspaceApp } from '../src/server.ts';
-import { issuer } from '../src/siwc.ts';
-import { writeJson } from '../src/storage.ts';
+import { CredentialStore, issuer, loadCredentials } from '../src/siwc.ts';
+import { clearStaleLock, withCredentialLock, writeJson } from '../src/storage.ts';
 import type { Updater } from '../src/update.ts';
 import { WorkspaceDatabase } from '../src/database.ts';
 import { WorkspaceService } from '../src/workspace.ts';
@@ -112,13 +112,15 @@ test('daily limits hold, the best jobs go first and the rest waits', async t => 
   jobs.updateSettings({ matchesPerDay: 5, draftsPerDay: 1, scoutDaily: false });
   const first = await search();
   assert.deepEqual([first.run?.matched, first.run?.drafted, first.usedToday], [5, 1, { matches: 5, drafts: 1 }]);
-  assert.match(first.run!.notes.join(' '), /limit of 5 comparisons is used\. 2 more jobs are waiting/);
-  assert.equal(asked.filter(kind => kind === 'scout').length, 1);
+  assert.match(first.run!.notes.join(' '), /limit of 5 checks is used\. 2 more jobs are waiting/);
+  // Switched off means off, also for a search the user started: skills must not go into a web search.
+  assert.equal(asked.includes('scout'), false);
   assert.equal((await search()).run?.matched, 0);
   clock.now = new Date(clock.now.getTime() + 26 * 3_600_000);
   const next = await search('schedule');
   assert.deepEqual([next.run?.matched, next.run?.drafted], [2, 1]);
-  // Once a day at most, and a scheduled search respects that the user switched it off.
+  jobs.updateSettings({ scoutDaily: true });
+  await search(); await search();
   assert.equal(asked.filter(kind => kind === 'scout').length, 1);
 });
 test('without ChatGPT jobs are still collected; without a profile the reason is explained', async t => {
@@ -335,4 +337,259 @@ test('the job API follows the contract inside the private session', async t => {
     await read(request(`/prompts/${prompt.id}`, 'DELETE'));
     assert.deepEqual(jobs.snapshot().prompts.filter(item => item.isDefault).map(item => item.id).sort(), ['builtin-cv', 'builtin-letter']);
   } finally { await app.close(); }
+});
+
+const kindOf = (request: unknown) => (request as { kind?: string }).kind;
+const limitError = () => Object.assign(new Error('Failed to process successful response'), { cause: new Error('ChatGPT response failed (subscription_sharing_usage_limit_exceeded). secret body') });
+/** Changes the draft of the profile and accepts it, as the review page does. */
+function accept(workspace: WorkspaceService, change: (profile: Profile) => Partial<Profile>) {
+  const draft = workspace.database.draft()!;
+  workspace.database.saveDraft({ ...draft, ...change(draft) });
+  workspace.database.acceptDraft(draft.id, draft.revision);
+}
+const withFact = (label: string, change: Partial<Profile['facts'][number]>) => ({ facts }: Profile) => ({ facts: facts.map(item => item.label === label ? { ...item, ...change } : item) });
+const letterOf = ({ letter }: Draft) => ({ ...letter, paragraphs: letter.paragraphs.map(paragraph => paragraph.text) });
+
+test('jobs of a paused track use no daily limit and get no documents, but kept and pasted ones do', async t => {
+  const names = ['A', 'B', 'C', 'D', 'E', 'F'];
+  const { jobs, search, workspace, site } = await setup(t, { jobs: names.map(name => posting(`data-${name}`, `Working Student Data Engineering ${name}`, { company_name: `Muster ${name} GmbH` })) });
+  jobs.updateSettings({ matchesPerDay: 0 });
+  const [first] = (await search()).jobs;
+  jobs.updateJob(first.id, { stage: 'saved' });
+  const pasted = jobs.addJob({ title: 'Data intern', company: 'Beispiel AG', location: '', url: '', description: 'We need help with SQL reports. '.repeat(5) });
+  jobs.updateJob(pasted.id, { stage: 'new' });
+  const draft = workspace.database.draft()!, [old] = draft.tracks;
+  workspace.database.saveDraft({ ...draft, tracks: [{ ...old, enabled: false }, { ...old, id: randomUUID(), title: 'Robotics', titleDe: 'Robotik', keywords: ['robotics', 'ros'] }] });
+  site.jobs.push(posting('robot', 'Working Student Robotics', { description: '<p>You build robots with ROS. Robotics is your daily work and you are enrolled at a university.</p>' }));
+  jobs.updateSettings({ matchesPerDay: 5 });
+  const { jobs: all, run } = await search();
+  assert.deepEqual(all.filter(job => job.match).map(job => job.title).sort(), ['Data intern', 'Working Student Data Engineering A', 'Working Student Robotics']);
+  assert.deepEqual([run?.matched, run?.notes], [3, []]);
+  assert.deepEqual(all.filter(job => /Engineering [B-F]/.test(job.title)).map(job => [job.trackIds, !!job.draft]), Array(5).fill([[], false]));
+});
+test('a plan limit inside the stream or a refused sign-in stops ChatGPT at once and is shown openly', async t => {
+  const { dir, jobs, search, asked, workspace, site } = await setup(t, { jobs: Array.from({ length: 6 }, (_, index) => posting(`job-${index}`, `Working Student Data Engineering ${index}`, { company_name: `Muster ${index} GmbH` })), reply: request => { if (kindOf(request) === 'match') throw limitError(); } });
+  const limited = await search();
+  assert.deepEqual([limited.run?.status, asked, limited.usedToday, limited.jobs.some(job => job.matchError)], ['completed', ['scout', 'match'], { matches: 0, drafts: 0 }, false]);
+  assert.match(limited.run!.aiStopped!, /limit is reached/);
+  assert.doesNotMatch(limited.run!.aiStopped!, /Karva continues in the next search/);
+  jobs.updateSettings({ automatic: true });
+  assert.match((await search()).run!.aiStopped!, /Karva continues in the next search\.$/);
+  await jobs.requestMatch(limited.jobs[0].id); await jobs.settled();
+  assert.match(jobs.snapshot().jobs[0].matchError!, /limit is reached/);
+  assert.equal(jobs.snapshot().usedToday.matches, 0);
+  assert.doesNotMatch(JSON.stringify(jobs.snapshot()), /secret body/);
+  // The same through the real request code: the reason sits inside the error of the AI library.
+  const real = globalThis.fetch; let calls = 0;
+  globalThis.fetch = (async () => { calls++; return new Response(`data: ${JSON.stringify({ type: 'response.failed', response: { error: { code: 'subscription_sharing_usage_limit_exceeded' } } })}\n\n`, { headers: { 'content-type': 'text/event-stream' } }); }) as typeof fetch;
+  t.after(() => { globalThis.fetch = real; });
+  const service = new JobService(workspace, { ask: model => createAsk(model, new CredentialStore(dir)), fetch: (async () => Response.json({ data: site.jobs, links: {} })) as typeof fetch, now: () => new Date(Date.now() + 48 * 3_600_000) });
+  await service.startSearch(); await service.settled();
+  const streamed = service.snapshot();
+  assert.deepEqual([calls, streamed.usedToday.matches], [1, 0]);
+  assert.match(streamed.run!.aiStopped!, /limit is reached/);
+});
+test('a refused sign-in is named, and a scout without an answer is tried again', async t => {
+  let fail: (() => unknown) | undefined = () => { throw new Error('ChatGPT inference failed (HTTP 403).'); };
+  const { jobs, search, asked } = await setup(t, { reply: request => kindOf(request) === 'scout' ? fail?.() : undefined });
+  const refused = await search();
+  assert.match(refused.run!.aiStopped!, /Reconnect it in Settings/);
+  fail = hang; asked.length = 0;
+  await jobs.startSearch('schedule'); await until(() => asked.length === 1);
+  await jobs.makeRoom();
+  fail = () => { throw new Error('ChatGPT inference failed (HTTP 500).'); };
+  const scouts = async (trigger: 'user' | 'schedule') => { asked.length = 0; await search(trigger); return asked.filter(kind => kind === 'scout').length; };
+  // Another failure is not repeated every hour, only when the user asks.
+  assert.deepEqual([await scouts('schedule'), await scouts('schedule')], [1, 0]);
+  fail = undefined;
+  assert.deepEqual([await scouts('user'), await scouts('user')], [1, 0]);
+  assert.equal(jobs.snapshot().run?.aiStopped, undefined);
+});
+test('documents from a fact the user took back show it and need a clear yes', async t => {
+  const { jobs, search, workspace } = await setup(t);
+  const { id } = (await search()).jobs[0], before = jobs.detail(id);
+  assert.deepEqual([before.draftStale, before.draft!.issues.some(issue => /confirmed fact/.test(issue.problem))], [false, false]);
+  accept(workspace, withFact('Skills', { status: 'excluded' }));
+  const { draftStale, draft } = jobs.detail(id);
+  assert.equal(draftStale, true);
+  assert.deepEqual([...new Set(draft!.issues.filter(issue => /confirmed fact/.test(issue.problem)).map(issue => issue.where))], ['cv:6', 'letter:1']);
+  assert.deepEqual(jobs.draft(draft!.id), draft);
+  assert.throws(() => jobs.approveDraft(draft!.id, { revision: 0 }), (error: Error & { status?: number }) => error.status === 409 && /profile changed/.test(error.message));
+  const approved = jobs.approveDraft(draft!.id, { revision: 0, confirm: true });
+  assert.deepEqual([approved.issues, jobs.detail(id).draftStale], [draft!.issues, false]);
+  // An approved version only gets the notice, and a sent one is history.
+  accept(workspace, withFact('Skills', { status: 'accepted', value: 'Excel' }));
+  assert.deepEqual([jobs.detail(id).draftStale, jobs.detail(id).draft], [true, approved]);
+  jobs.updateJob(id, { stage: 'applied' });
+  assert.equal(jobs.detail(id).draftStale, false);
+});
+test('saving an edit checks it against the facts of today and keeps every warning about untouched text', async t => {
+  const invented = 'Coordinated the whole department and trained new colleagues in data analysis';
+  const { jobs, search, workspace } = await setup(t, { reply: request => kindOf(request) === 'check' ? { issues: [{ where: 'letter:1', quote: 'words that are not in the text', problem: 'No fact shows this.' }, { where: 'letter:0', quote: 'join your data team', problem: 'Say which team.' }] }
+    : kindOf(request) === 'write' ? { cvEdits: [{ paragraph: 6, action: 'rewrite', text: invented, factIds: [], reason: 'Sounds better.' }], letter: { subject: 'Application at Muster Daten', greeting: 'Dear Hiring Team,', closing: 'Kind regards',
+      paragraphs: [{ text: 'I would like to join your data team.', factIds: [], postingQuote: 'You know Python' }, { text: 'I worked with Python and SQL.', factIds: [], postingQuote: '' }] }, missing: [] } : undefined });
+  const { id } = (await search()).jobs[0], { draft } = jobs.detail(id), places = (item: Draft) => item.issues.map(issue => `${issue.by} ${issue.where}`).sort();
+  const all = places(draft!);
+  for (const place of ['code cv:6', 'code letter:1', 'checker letter:0', 'checker letter:1']) assert.ok(all.includes(place), place);
+  const closing = await jobs.updateDraft(draft!.id, { revision: 0, cvEdits: [], letter: { ...letterOf(draft!), closing: 'Best regards' } });
+  assert.deepEqual(places(closing), all);
+  // Removing the first paragraph moves the second one with its warnings; words the user types need no link to a fact, now and later.
+  const shorter = await jobs.updateDraft(draft!.id, { revision: 1, cvEdits: [{ paragraph: 6, action: 'rewrite', text: 'Data analysis for my studies' }], letter: { ...letterOf(closing), paragraphs: ['I worked with Python and SQL.'] } });
+  assert.deepEqual(places(shorter).filter(place => !/subject/.test(place)), ['checker letter:0', 'code letter:0']);
+  const again = await jobs.updateDraft(draft!.id, { revision: 2, cvEdits: [], letter: { ...letterOf(shorter), closing: 'Yours' } });
+  assert.equal(again.issues.some(issue => issue.where === 'cv:6'), false);
+  accept(workspace, withFact('Education', { value: 'B.Sc. Computer Science 2024–Present' }));
+  assert.equal(jobs.detail(id).draftStale, true);
+  await jobs.updateDraft(draft!.id, { revision: 3, cvEdits: [], letter: letterOf(again) });
+  assert.equal(jobs.detail(id).draftStale, false);
+});
+test('an approved letter keeps the sender it was approved with, and a new version gets the current one', async t => {
+  const { jobs, search, workspace } = await setup(t);
+  const { id } = (await search()).jobs[0], draft = jobs.detail(id).draft!;
+  jobs.approveDraft(draft.id, { revision: 0 });
+  const before = await jobs.download(draft.id, 'letter');
+  accept(workspace, withFact('Email', { value: 'new@example.org' })); accept(workspace, withFact('Name', { value: 'Lena Sommer' }));
+  const after = await jobs.download(draft.id, 'letter');
+  assert.equal(after.disposition, before.disposition);
+  assert.deepEqual(await cvParagraphs(after.file), await cvParagraphs(before.file));
+  const next = await jobs.updateDraft(draft.id, { revision: 0, cvEdits: [], letter: { ...letterOf(draft), closing: 'Best regards' } });
+  assert.equal(next.sender, undefined);
+  assert.deepEqual(jobs.approveDraft(next.id, { revision: 0, confirm: true }).sender, { name: 'Lena Sommer', contact: ['new@example.org'] });
+});
+test('a profile accepted during a search is used from the next batch on', async t => {
+  const prompts: string[] = [];
+  let change: (() => void) | undefined;
+  const { jobs, search, workspace } = await setup(t, { jobs: Array.from({ length: 8 }, (_, index) => posting(`job-${index}`, `Working Student Data Engineering ${index}`, { company_name: `Muster ${index} GmbH` })),
+    reply: request => { if (kindOf(request) === 'match') { prompts.push(request.prompt); change?.(); change = undefined; } } });
+  change = () => accept(workspace, withFact('Skills', { value: 'Excel' }));
+  jobs.updateSettings({ matchesPerDay: 12, draftsPerDay: 0 });
+  const { jobs: all, run, usedToday } = await search();
+  assert.deepEqual(prompts.map(prompt => /Excel/.test(prompt)), [false, true, true]);
+  assert.deepEqual([all.some(job => job.match?.stale), run?.matched, usedToday.matches], [false, 8, 12]);
+  change = () => { const draft = workspace.database.draft()!; workspace.database.saveDraft({ ...draft, tracks: draft.tracks.map(track => ({ ...track, enabled: false })) }); };
+  accept(workspace, withFact('Skills', { value: 'Python' }));
+  jobs.updateSettings({ matchesPerDay: 100, draftsPerDay: 3 });
+  const stopped = await search();
+  assert.deepEqual([stopped.run?.status, prompts.length, stopped.run?.drafted], ['completed', 4, 0]);
+  assert.match(stopped.run!.notes.join(' '), /Approve at least one search track/);
+});
+test('a repost replaces an untouched job, adds its address to a kept one and is new after a rejection', async t => {
+  const { jobs, search, site, clock } = await setup(t);
+  jobs.updateSettings({ matchesPerDay: 0 });
+  const [{ id }] = (await search()).jobs, later = () => { clock.now = new Date(clock.now.getTime() + 24 * 3_600_000); };
+  const repost = (slug: string) => { later(); site.jobs = [posting(slug, 'Working Student Data Engineering (m/f/d)', { created_at: Math.floor(clock.now.getTime() / 1000) - 60 })]; };
+  repost('two');
+  assert.equal((await search()).run?.added, 0);
+  assert.deepEqual([jobs.detail(id).job.url, jobs.detail(id).job.alsoOn], ['https://jobs.example.org/two', []]);
+  jobs.updateJob(id, { stage: 'saved' }); repost('three');
+  assert.equal((await search()).run?.added, 0);
+  assert.deepEqual([jobs.detail(id).job.url, jobs.detail(id).job.alsoOn.map(other => other.url)], ['https://jobs.example.org/two', ['https://jobs.example.org/three']]);
+  jobs.updateJob(id, { stage: 'rejected' }); repost('four');
+  const after = await search();
+  assert.deepEqual([after.run?.added, after.jobs.map(job => job.stage)], [1, ['rejected', 'new']]);
+  // Listed twice at once: the same text is one job, another text is another opening.
+  const [same, other] = ['five', 'six'].map(slug => posting(slug, 'Working Student Data Engineering (m/f/d)', { company_name: 'Beispiel AG' }));
+  other.description = '<p>Python SQL data engineering. Our Hamburg warehouse group moves parcels, plans trucks, repairs scanners, answers suppliers, prints labels every morning.</p>';
+  site.jobs = [posting('zero', 'Working Student Data Engineering', { company_name: 'Beispiel AG' }), same, other];
+  assert.equal((await search()).run?.added, 2);
+  assert.equal((await search()).run?.added, 0);
+});
+test('postings without a company name stay separate', async t => {
+  const { search } = await setup(t, { jobs: ['one', 'two'].map(slug => posting(slug, 'Working Student Data Engineering', { company_name: '' })) });
+  assert.equal((await search()).run?.added, 2);
+});
+test('a pasted text replaces the short one, also after a check', async t => {
+  let wait = false;
+  const { jobs, search, asked } = await setup(t, { reply: request => wait && kindOf(request) === 'match' ? hang() : undefined });
+  const { id } = (await search()).jobs[0], text = 'You know Python and SQL. German C1 is required for this position. '.repeat(3).trim();
+  const paste = (description = text) => jobs.addJob({ title: 'Working Student Data Engineering', company: 'Muster Daten', location: 'Berlin', url: '', description });
+  const pasted = paste();
+  assert.deepEqual([pasted.id, pasted.stage, pasted.description, pasted.match, pasted.history.some(entry => entry.message === 'You replaced the job text.')], [id, 'saved', text, undefined, true]);
+  await search();
+  assert.equal(jobs.detail(id).job.description, text);
+  assert.ok(jobs.detail(id).job.match);
+  assert.ok(paste(`  ${text.replaceAll(' ', '  ')}`).match, 'the same text keeps the check');
+  wait = true; asked.length = 0;
+  await jobs.requestMatch(id); await until(() => asked.length === 1);
+  assert.throws(() => paste('Another text of the same job. '.repeat(5)), /working on this job/);
+});
+test('without a network the schedule tries again soon, but not forever', async t => {
+  const { jobs, clock, site } = await setup(t, { automatic: true });
+  jobs.start(); site.down = true;
+  const waits: number[] = [];
+  for (let attempt = 0; attempt < 5; attempt++) {
+    let minutes = 0;
+    for (const before = site.requests; site.requests === before; minutes++) { clock.now = new Date(clock.now.getTime() + 60_000); await jobs.tick(); await jobs.settled(); }
+    waits.push(minutes);
+  }
+  assert.deepEqual(waits, [1, 2, 5, 15, 60]);
+  site.down = false;
+  clock.now = new Date(clock.now.getTime() + 3_600_000); await jobs.tick(); await jobs.settled();
+  assert.equal(jobs.snapshot().run?.status, 'completed');
+  assert.equal(Date.parse(jobs.snapshot().nextSearchAt!) - clock.now.getTime(), 3_600_000);
+});
+test('quitting while documents are written leaves a note and gives the daily limit back', async t => {
+  const { jobs, search, asked, workspace, make } = await setup(t, { jobs: ['one', 'two'].map(slug => posting(slug, 'Working Student Data Engineering', { company_name: `Muster ${slug}` })), reply: request => kindOf(request) === 'write' ? hang() : undefined });
+  jobs.updateSettings({ draftsPerDay: 0 });
+  const [first, second] = (await search()).jobs;
+  await jobs.requestDraft(first.id, {}); await jobs.requestDraft(second.id, {}); await until(() => asked.includes('write'));
+  await jobs.close();
+  const again = make(workspace);
+  for (const { id } of [first, second]) assert.equal(again.detail(id).job.history.at(-1)!.message, 'Writing stopped because Karva was closed. Start it again.');
+  assert.equal(again.snapshot().usedToday.drafts, 0);
+  await again.close();
+});
+test('the application date can be corrected, and a wrong click does not change it', async t => {
+  const { jobs, search, clock } = await setup(t);
+  const { id } = (await search()).jobs[0], first = jobs.updateJob(id, { stage: 'applied' }).appliedAt;
+  const later = (minutes: number) => { clock.now = new Date(clock.now.getTime() + minutes * 60_000); };
+  later(10 * 24 * 60); jobs.updateJob(id, { stage: 'saved' }); later(1);
+  assert.equal(jobs.updateJob(id, { stage: 'applied' }).appliedAt, first);
+  jobs.updateJob(id, { stage: 'saved' }); later(60);
+  assert.equal(jobs.updateJob(id, { stage: 'applied' }).appliedAt, clock.now.toISOString());
+  assert.equal(jobs.updateJob(id, { appliedAt: '2024-05-03' }).appliedAt, '2024-05-03');
+  assert.throws(() => jobs.updateJob(id, { appliedAt: '2024-02-31' }));
+  assert.throws(() => jobs.updateJob(id, { appliedAt: '2999-01-01' }), /future/);
+});
+test('a job on a career page counts while the page shows it; job sites have an age limit that is explained', async t => {
+  const old = Math.floor(Date.now() / 1000) - 40 * 86_400;
+  const { jobs, search, clock } = await setup(t, { jobs: [posting('fresh', 'Working Student Data Engineering'), posting('old', 'Werkstudent Data Engineering', { created_at: old }), posting('sales', 'Head of Sales', { created_at: old, description: '<p>You lead our sales team.</p>' })] });
+  jobs.updateSettings({ matchesPerDay: 0, sources: { companies: true } });
+  for (const company of jobs.snapshot().companies) jobs.updateCompany(company.id, { enabled: false });
+  const { run, jobs: [stored] } = await search();
+  assert.match(run!.notes[0], /skipped 1 job that fits your tracks, because it is older than 21 days/);
+  const board: Company = { id: randomUUID(), name: 'Muster', provider: 'lever', slug: 'muster', origin: 'user', enabled: true, checkedAt: clock.now.toISOString() };
+  jobs.store.companies.save(board);
+  const job = jobs.store.job(stored.id)!, online = (lastSeenAt: string, error?: string) => { jobs.store.companies.save({ ...board, error }); return (jobs as unknown as { online(job: Job): boolean }).online({ ...job, companyId: board.id, lastSeenAt }); };
+  const yesterday = new Date(clock.now.getTime() - 86_400_000).toISOString();
+  assert.deepEqual([online(clock.now.toISOString()), online(yesterday), online(yesterday, 'Did not answer.')], [true, false, true]);
+});
+test('a file name survives an emoji at the cut', () => {
+  assert.match(attachment(['Lena', `${'A'.repeat(79)}🚀 Labs`, 'CV']), /A%F0%9F%9A%80%20-%20CV\.docx$/);
+  assert.match(attachment(['Lena', 'A\ud83d', 'CV']), /filename="Lena - A - CV\.docx"/);
+});
+test('closing waits for a running token refresh, and a lock left by a crash is removed', async t => {
+  const { dir, workspace } = await setup(t);
+  await writeJson('credentials.json', { ...(await loadCredentials(dir))!, expires_at: 0 }, dir);
+  let answer!: (response: Response) => void;
+  const store = new CredentialStore(dir, () => new Promise<Response>(done => { answer = done; }));
+  Object.assign(workspace, { store });
+  const refresh = store.current(); await until(() => !!answer);
+  let closed = false;
+  const closing = workspace.close().then(() => { closed = true; });
+  await new Promise(done => setTimeout(done, 20)); assert.equal(closed, false);
+  answer(Response.json({ access_token: 'new', refresh_token: 'new-refresh', token_type: 'Bearer', expires_in: 3600 }));
+  await closing; await refresh;
+  assert.equal((await loadCredentials(dir))?.refresh_token, 'new-refresh');
+  const path = join(dir, 'credentials.lock'), work = () => withCredentialLock(async () => 'done', dir);
+  await assert.rejects(access(path));
+  await writeFile(path, JSON.stringify({ pid: 2 ** 30 }), { mode: 0o600 });
+  assert.equal(await work(), 'done');
+  await writeFile(path, JSON.stringify({ pid: process.pid }), { mode: 0o600 });
+  await assert.rejects(work, /Another process owns/);
+  // Unreadable: perhaps just being written, except when the app starts and has the workspace to itself.
+  await writeFile(path, '', { mode: 0o600 });
+  await assert.rejects(work, /Another process owns/);
+  assert.equal(await clearStaleLock(dir, () => true), true);
+  assert.equal(await work(), 'done');
 });

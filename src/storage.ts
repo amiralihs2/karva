@@ -52,17 +52,24 @@ export async function writeJson(name: string, value: unknown, dir = dataDir()) {
   }
 }
 
+/** Removes a lock whose process is gone. An unreadable one may just be in the making; only the app's start, which brings its own check, treats it as left over. */
+export async function clearStaleLock(dir = dataDir(), holds?: (pid: number) => boolean) {
+  const path = join(dir, 'credentials.lock');
+  let pid: unknown;
+  try { pid = (JSON.parse(await readFile(path, 'utf8')) as { pid?: unknown } | null)?.pid; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true; if (!(error instanceof SyntaxError)) throw error; }
+  if (typeof pid === 'number' && pid > 0 ? (holds ?? processAlive)(pid) : !holds) return false;
+  await unlink(path).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  return true;
+}
+
 export async function withCredentialLock<T>(operation: () => Promise<T>, dir = dataDir()): Promise<T> {
   await prepareDataDir(dir);
   const path = join(dir, 'credentials.lock');
-  let lock;
-  try { lock = await open(path, 'wx', 0o600); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-      throw new Error('Another process owns the credential lock. Wait for it to finish; after a crash, verify the old process has stopped before removing .data/credentials.lock.');
-    }
-    throw error;
-  }
+  const taken = (error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error; return undefined; };
+  let lock = await open(path, 'wx', 0o600).catch(taken);
+  if (!lock && await clearStaleLock(dir)) lock = await open(path, 'wx', 0o600).catch(taken);
+  if (!lock) throw new Error('Another process owns the credential lock. Wait for it to finish, then try again.');
   try {
     await lock.writeFile(JSON.stringify({ pid: process.pid }));
     return await operation();

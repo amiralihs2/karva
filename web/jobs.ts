@@ -1,6 +1,6 @@
 import type { Fact, SearchTrack, Workspace } from '../src/domain.ts';
 import { cleanValue, setupProgress, trackNames } from '../src/facts.ts';
-import type { BoardProvider, DraftIssue, JobSummary, PipelineStep, SearchRun, Stage } from '../src/jobs/types.ts';
+import type { BoardProvider, DraftIssue, JobSummary, Match, PipelineStep, SearchRun, Stage } from '../src/jobs/types.ts';
 
 // Pure helpers for the job screens. Only types come from src/jobs/types.ts, so its schemas stay out of the web bundle.
 
@@ -25,7 +25,7 @@ const daysAgo = (days: number) => days <= 0 ? 'today' : days === 1 ? 'yesterday'
 export function ago(at: string, now = new Date()) {
   const time = Date.parse(at);
   if (Number.isNaN(time)) return '';
-  const day = /^\d{4}-\d{2}-\d{2}$/.test(at) ? at : today(new Date(time));
+  const day = dayOf(at);
   const days = dayNumber(today(now)) - dayNumber(day);
   if (days > 30) return `on ${(day.slice(0, 4) === today(now).slice(0, 4) ? dayFormat : yearFormat).format(new Date(time))}`;
   // Some sources give a day without a time; hours would be made up.
@@ -35,6 +35,8 @@ export function ago(at: string, now = new Date()) {
   if (minutes < 60) return `${minutes} min ago`;
   return minutes < 24 * 60 ? `${Math.floor(minutes / 60)} h ago` : daysAgo(Math.max(1, days));
 }
+/** The day in Germany for a date input. */
+export const dayOf = (at: string) => /^\d{4}-\d{2}-\d{2}$/.test(at) ? at : today(new Date(at));
 export const jobAge = (job: { postedAt?: string; foundAt: string }, now?: Date) => job.postedAt && ago(job.postedAt, now) ? ago(job.postedAt, now) : `found ${ago(job.foundAt, now)}`;
 
 export function dueState(date: string, now = new Date()): { label: string; due: boolean } {
@@ -50,7 +52,16 @@ export function webUrl(url: string | undefined) {
 }
 
 export type JobView = 'best' | 'all' | 'dismissed';
-const openStages: Stage[] = ['new', 'saved', 'preparing'];
+const openStages: Stage[] = ['new', 'saved', 'preparing'], closedStages: Stage[] = ['rejected', 'withdrawn', 'dismissed'];
+export const hasApplied = (stage: Stage) => !openStages.includes(stage) && stage !== 'dismissed';
+/** The date of the next step while there is still something to do for the job. */
+export const nextDate = (job: Pick<JobSummary, 'stage' | 'nextActionAt'>) => closedStages.includes(job.stage) ? undefined : job.nextActionAt;
+/** Karva checks only open jobs again, so an old result of a sent application needs no hint. */
+export const hasOldChecks = (jobs: Pick<JobSummary, 'stage' | 'match'>[]) => jobs.some(job => openStages.includes(job.stage) && job.match?.stale);
+/** Requirements without a quote in the posting are left out. From a third of them on, or three, the result needs a warning. */
+export function leftOut({ dropped = 0, requirements }: Pick<Match, 'dropped' | 'requirements'>) {
+  return dropped ? { count: dropped, uncertain: dropped >= 3 || dropped * 3 >= dropped + requirements.length } : undefined;
+}
 export const inView = (job: Pick<JobSummary, 'stage' | 'match'>, view: JobView) => view === 'dismissed' ? job.stage === 'dismissed'
   : view === 'all' ? job.stage !== 'dismissed' : openStages.includes(job.stage) && !!job.match && job.match.verdict !== 'skip';
 const group = (job: JobSummary) => !job.match ? 1 : job.match.verdict === 'skip' ? 2 : 0;
@@ -62,14 +73,22 @@ export function searchJobs(jobs: JobSummary[], options: { view: JobView; track: 
   return jobs.filter(job => inView(job, options.view) && (!options.track || job.trackIds.includes(options.track))
     && (!words.length || (text => words.every(word => text.includes(word)))(`${job.title} ${job.company} ${job.location}`.toLowerCase()))).sort(byFit);
 }
-export const dueJobs = (jobs: JobSummary[], now = new Date()) => jobs.filter(job => job.nextActionAt && job.stage !== 'dismissed' && job.nextActionAt <= today(now)).sort((a, b) => a.nextActionAt!.localeCompare(b.nextActionAt!));
+export const dueJobs = (jobs: JobSummary[], now = new Date()) => jobs.filter(job => (nextDate(job) ?? '9') <= today(now)).sort((a, b) => a.nextActionAt!.localeCompare(b.nextActionAt!));
 export const isFresh = (job: Pick<JobSummary, 'stage' | 'foundAt'>, now = new Date()) => job.stage === 'new' && now.getTime() - Date.parse(job.foundAt) < 24 * 3_600_000;
+
+export const newLeads = (count: number) => plural(count, 'new company or post', 'new companies and posts');
+/** Search words leave the computer, so every place that explains Scout says the same. */
+export const scoutShares = 'To find companies and posts, Scout lets ChatGPT search the web with your search tracks, field of study, skills and languages.';
 
 export const pipelineSteps: PipelineStep[] = ['collect', 'filter', 'scout', 'match', 'write'];
 export function runResult(run: SearchRun) {
   const read = run.sources.reduce((sum, source) => sum + source.fetched, 0), kept = run.sources.reduce((sum, source) => sum + source.kept, 0);
   return [`${read.toLocaleString('en-GB')} read`, `${kept.toLocaleString('en-GB')} fit your tracks`, `${run.added.toLocaleString('en-GB')} new`, `${run.matched.toLocaleString('en-GB')} checked`,
-    ...run.drafted ? [`documents written for ${run.drafted}`] : [], ...run.leads ? [plural(run.leads, 'new lead')] : []].join(', ');
+    ...run.drafted ? [`documents written for ${run.drafted}`] : [], ...run.leads ? [newLeads(run.leads)] : []].join(', ');
+}
+/** What a finished or stopped search must say openly. What the card already says is not repeated. */
+export function runNotes(run: SearchRun, connected = true) {
+  return { stopped: run.aiStopped, notes: run.notes.filter(note => note !== run.aiStopped && (connected || !note.startsWith('ChatGPT is not connected'))), nothingRead: run.status === 'completed' && !run.sources.length };
 }
 
 /** Where the user removes what blocks a search. */
@@ -106,6 +125,19 @@ export function contactDetails(facts: Fact[]) {
     ?? parts.find(part => fullName.test(part.value) && !/location|address|city|nation|citizen|ort\b|permit|status|company|firm|employer|user/i.test(part.label))?.value;
   return [['Name', name], ['E-mail', email], ['Phone', phone]].flatMap(([label, value]) => value ? [{ label: label!, value }] : []);
 }
+
+export const emptyJob = { title: '', company: '', url: '', location: '', description: '' };
+export type JobInput = typeof emptyJob;
+type JobForm = { start: JobInput; value: JobInput };
+/** Each Scout post has its own form, so pasting one job never replaces what was typed for another. */
+export type JobForms = { open?: string; forms: Record<string, JobForm> };
+export function showForm({ forms }: JobForms, prefill?: Partial<JobInput>): JobForms {
+  const start = { ...emptyJob, ...prefill }, open = prefill ? [start.url, start.title, start.company].join('|') : '';
+  return { open, forms: { ...forms, [open]: forms[open] ?? { start, value: start } } };
+}
+export const clearForm = ({ open = '', forms: { [open]: _, ...forms } }: JobForms): JobForms => ({ forms });
+/** Only what the user typed counts, not the text Karva filled in. */
+export const hasTyped = ({ forms }: JobForms) => Object.values(forms).some(({ start, value }) => (Object.keys(start) as (keyof JobInput)[]).some(key => value[key].trim() !== start[key].trim()));
 
 /** Issues that point at a sentence are shown there; the rest go above the text. */
 export function placeIssues(issues: DraftIssue[], places: string[]) {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Job, JobDetail, JobsSnapshot, Stage } from '../src/jobs/types.ts';
 import { api } from './api.ts';
 
-export type JobChange = { stage?: Stage; notes?: string; nextAction?: string; nextActionAt?: string };
+export type JobChange = { stage?: Stage; notes?: string; nextAction?: string; nextActionAt?: string; appliedAt?: string };
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 export function useJobs(ready: boolean) {
@@ -66,9 +66,11 @@ export function useJobDetail(id: string, jobs: JobsController) {
   return { detail, error, reload };
 }
 
+/** After a save the form follows the server again, unless the user typed on while it ran. */
+export const afterSave = <T,>(edited: { value: T } | undefined, sent: T) => edited && same(edited.value, sent) ? undefined : edited;
 /** A form value that follows the server until the user edits it; polling never replaces typed text. */
 export function useEdit<T>(saved: T) {
   const [edited, setEdited] = useState<{ value: T }>();
   const value = edited ? edited.value : saved;
-  return { value, dirty: !!edited && !same(edited.value, saved), set: (next: T) => setEdited(same(next, saved) ? undefined : { value: next }), reset: () => setEdited(undefined) };
+  return { value, dirty: !!edited && !same(edited.value, saved), set: (next: T) => setEdited(same(next, saved) ? undefined : { value: next }), reset: () => setEdited(undefined), saved: (sent: T) => setEdited(previous => afterSave(previous, sent)) };
 }

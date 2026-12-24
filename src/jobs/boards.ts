@@ -1,3 +1,4 @@
+import { boardAgeDays } from './filter.ts';
 import { type BoardProvider, type Posting, slugPattern } from './types.ts';
 import { htmlToText } from './text.ts';
 
@@ -68,15 +69,16 @@ export function isoDate(value: unknown): string | undefined {
 
 const cut = (text: string, length: number) => text.slice(0, length).replace(/[\ud800-\udbff]$/, '').trim();
 
-/** Joins places without repeating "Berlin" next to "Berlin, Germany". */
+/** Joins places without repeating "Berlin" next to "Berlin, Germany". Every place is compared with every other, so their number is limited. */
 export function places(values: unknown[]): string {
-  const all = [...new Set(values.map((value) => str(value).replace(/\s+/g, ' ')).filter(Boolean))];
-  const parts = (value: string) => value.toLowerCase().split(/\s*[,;|]\s*/);
-  return all.filter((value, index) => !all.some((other, at) => {
-    if (at === index) return false;
-    const mine = parts(value), theirs = parts(other);
-    return mine.every((part) => theirs.includes(part)) && (theirs.length > mine.length || at < index);
-  })).join('; ');
+  const all = new Map<string, Set<string>>();
+  for (const value of values) {
+    const name = str(value).slice(0, 200).replace(/\s+/g, ' ').trim();
+    if (name && !all.has(name)) all.set(name, new Set(name.toLowerCase().split(/[,;|]/).map((part) => part.trim())));
+    if (all.size >= 50) break;
+  }
+  const entries = [...all.values()];
+  return [...all].filter(([, mine], index) => !entries.some((theirs, at) => at !== index && [...mine].every((part) => theirs.has(part)) && (theirs.size > mine.size || at < index))).map(([name]) => name).join('; ');
 }
 
 /** One checked posting; undefined when the essentials are missing or the link is not a web address. */
@@ -130,7 +132,9 @@ async function firstFound(read: Reader, urls: string[]) {
 }
 
 type Draft = Parameters<typeof posting>[0];
-type Context = { read: Reader; slug: string; make: (id: unknown, input: Omit<Draft, 'source' | 'sourceId' | 'company' | 'companyId'>) => Posting | undefined; keywords: string[] };
+type Context = { read: Reader; slug: string; make: (id: unknown, input: Omit<Draft, 'source' | 'sourceId' | 'company' | 'companyId'>) => Posting | undefined; keywords: string[]; fit?: Fit };
+/** How well a title and place fit the search, before the text is known; 0 when they do not. */
+export type Fit = (posting: Posting) => number;
 type Found = { postings: (Posting | undefined)[]; open?: number };
 
 async function greenhouse({ read, slug, make }: Context): Promise<Found> {
@@ -202,8 +206,9 @@ async function personio({ read, slug, make }: Context): Promise<Found> {
   })) };
 }
 
-const smartDetails = 40, smartPages = 15;
-async function smartrecruiters({ read, slug, make, keywords }: Context): Promise<Found> {
+/** Descriptions per company: at least 40, more only while titles still fit the search. */
+const smartDetails = 40, smartFitting = 80, smartPages = 15;
+async function smartrecruiters({ read, slug, make, keywords, fit }: Context): Promise<Found> {
   const page = async (offset: number, country = '&country=de', limit = 100) => {
     const body = row(parseJson(await read(`https://api.smartrecruiters.com/v1/companies/${slug}/postings?limit=${limit}&offset=${offset}${country}`)));
     return { jobs: rows(body.content), total: Number(body.totalFound) || 0 };
@@ -215,20 +220,23 @@ async function smartrecruiters({ read, slug, make, keywords }: Context): Promise
     return { postings: [], open: 0 };
   }
   const rest = await Promise.all(Array.from({ length: Math.min(smartPages, Math.ceil(first.total / 100)) - 1 }, (_, index) => page((index + 1) * 100)));
-  const jobs = [first, ...rest].flatMap((part) => part.jobs);
-  // Every description costs one request, so only the postings closest to the user's search get one.
-  const words = searchWords(keywords);
-  const chosen = jobs.map((job) => ({ job, fit: titleFit(str(job.name), words) })).sort((a, b) => b.fit - a.fit || str(b.job.releasedDate).localeCompare(str(a.job.releasedDate))).slice(0, smartDetails);
-  const results = await Promise.allSettled(chosen.map(async ({ job }) => {
-    const id = str(job.id);
-    if (!/^[\w-]{1,80}$/.test(id)) return;
-    const detail = row(parseJson(await read(`https://api.smartrecruiters.com/v1/companies/${slug}/postings/${id}`)));
-    const sections = row(row(detail.jobAd).sections), location = row(job.location);
+  const oldest = Date.now() - boardAgeDays * 86_400_000, words = searchWords(keywords);
+  const place = (location: Row) => {
     const country = str(location.country).toLowerCase() === 'de' ? 'Germany' : str(location.country).toUpperCase();
+    return str(location.fullLocation).split(',').map((part) => part.trim()).filter(Boolean).join(', ') || [str(location.city), str(location.region), country].filter(Boolean).join(', ');
+  };
+  // Every description costs one request, so only the postings closest to the user's search get one.
+  const chosen = [first, ...rest].flatMap((part) => part.jobs).flatMap((job) => {
+    const id = str(job.id), location = row(job.location), draft = { url: `https://jobs.smartrecruiters.com/${slug}/${id}`, title: job.name, location: place(location), remote: location.remote === true, description: '', postedAt: job.releasedDate };
+    const known = /^[\w-]{1,80}$/.test(id) ? make(id, draft) : undefined;
+    return !known || known.postedAt && Date.parse(known.postedAt) < oldest ? [] : [{ id, draft, fit: fit?.(known) ?? 0, hits: titleFit(known.title, words), date: known.postedAt ?? '' }];
+  }).sort((a, b) => b.fit - a.fit || b.hits - a.hits || b.date.localeCompare(a.date)).filter((entry, index) => index < (entry.fit ? smartFitting : smartDetails));
+  const results = await Promise.allSettled(chosen.map(async ({ id, draft }) => {
+    const detail = row(parseJson(await read(`https://api.smartrecruiters.com/v1/companies/${slug}/postings/${id}`)));
+    const sections = row(row(detail.jobAd).sections);
     return make(id, {
-      url: str(detail.postingUrl) || `https://jobs.smartrecruiters.com/${slug}/${id}`, title: job.name, location: str(location.fullLocation).split(/\s*,\s*/).filter(Boolean).join(', ') || [str(location.city), str(location.region), country].filter(Boolean).join(', '), remote: location.remote === true,
+      ...draft, url: str(detail.postingUrl) || draft.url,
       description: ['companyDescription', 'jobDescription', 'qualifications', 'additionalInformation'].map((name) => row(sections[name])).map((section) => { const text = htmlToText(str(section.text)); return text && [str(section.title), text].filter(Boolean).join('\n'); }).filter(Boolean).join('\n\n'),
-      postedAt: job.releasedDate,
     });
   }));
   const failure = results.find((result) => result.status === 'rejected');
@@ -245,7 +253,8 @@ async function recruitee({ read, slug, make }: Context): Promise<Found> {
   })) };
 }
 
-const fillers = new Set(['and', 'und', 'for', 'für', 'the', 'der', 'die', 'das', 'mit', 'with', 'als', 'oder', 'all', 'of', 'in', 'im', 'to', 'or']);
+const fillers = new Set(['and', 'und', 'for', 'für', 'the', 'der', 'die', 'das', 'mit', 'with', 'als', 'oder', 'all', 'of', 'in', 'im', 'to', 'or',
+  'werkstudent', 'working', 'student', 'praktikum', 'intern', 'internship']);
 const tokens = (text: string) => text.toLowerCase().match(/[\p{L}\d+#]{2,}/gu) ?? [];
 const searchWords = (keywords: string[]) => new Set(keywords.flatMap(tokens).filter((word) => !fillers.has(word)));
 function titleFit(title: string, words: Set<string>) {
@@ -257,10 +266,10 @@ function titleFit(title: string, words: Set<string>) {
 const readers: Record<BoardProvider, (context: Context) => Promise<Found>> = { greenhouse, lever, ashby, personio, smartrecruiters, recruitee };
 
 /** Like fetchBoard, with a shared reader and the full number of open jobs. */
-export async function readBoard(board: Board, company: { id?: string; name: string }, read: Reader, keywords: string[] = []): Promise<{ postings: Posting[]; open: number }> {
+export async function readBoard(board: Board, company: { id?: string; name: string }, read: Reader, keywords: string[] = [], fit?: Fit): Promise<{ postings: Posting[]; open: number }> {
   if (!Object.hasOwn(readers, board.provider) || !slugPattern.test(board.slug)) throw new SourceError('This career page address is not valid.');
   const make: Context['make'] = (id, input) => posting({ ...input, source: board.provider, sourceId: str(id) && `${board.slug}:${str(id)}`, company: company.name, ...(company.id ? { companyId: company.id } : {}) });
-  const found = await readers[board.provider]({ read, slug: board.slug, make, keywords });
+  const found = await readers[board.provider]({ read, slug: board.slug, make, keywords, fit });
   const postings = found.postings.filter((entry) => entry !== undefined);
   return { postings, open: found.open ?? postings.length };
 }

@@ -1,8 +1,8 @@
 import { ArrowRight, Telescope } from 'lucide-react';
 import type { JobsSnapshot } from '../../src/jobs/types.ts';
 import { DueList } from '../features/ApplicationsPage.tsx';
-import { counted, dueJobs, inView, byFit } from '../jobs.ts';
-import { JobMeta, Score, VerdictBadge } from './JobParts.tsx';
+import { dueJobs, inView, byFit, newLeads } from '../jobs.ts';
+import { JobMeta, OldChecks, Score, VerdictBadge } from './JobParts.tsx';
 
 export const homeJobs = (snapshot: JobsSnapshot) => ({
   best: snapshot.jobs.filter(job => job.stage === 'new' && inView(job, 'best')).sort(byFit),
@@ -11,7 +11,7 @@ export const homeJobs = (snapshot: JobsSnapshot) => ({
 
 export function HomeJobs({ snapshot }: { snapshot: JobsSnapshot }) {
   const { best, due, leads } = homeJobs(snapshot), running = snapshot.run?.status === 'running';
-  return <div className="columns">
+  return <><OldChecks snapshot={snapshot} /><div className="columns">
     <section className="card" aria-labelledby="home-best-title"><header className="card-head"><div><h2 className="card-title" id="home-best-title">Best new matches</h2>{best.length ? <p>Open a job to see why it fits.</p> : null}</div>
       {best.length ? <a className="button secondary small" href="#/jobs">See all jobs</a> : null}</header>
       {best.length ? <ul className="rows">{best.slice(0, 5).map(job => <li key={job.id} className="job-item brief"><Score match={job.match} /><div className="job-text"><a className="job-title" href={`#/jobs/${job.id}`}>{job.title}</a><JobMeta job={job} /></div><VerdictBadge verdict={job.match?.verdict} /></li>)}</ul>
@@ -19,6 +19,6 @@ export function HomeJobs({ snapshot }: { snapshot: JobsSnapshot }) {
     <section className="card" aria-labelledby="home-due-title"><header className="card-head"><h2 className="card-title" id="home-due-title">Next steps</h2></header>
       {due.length ? <DueList due={due.slice(0, 5)} /> : <p className="card-empty">Nothing is due today.</p>}
       {due.length > 5 ? <div className="card-foot"><a className="link" href="#/applications">{due.length - 5} more<ArrowRight /></a></div> : null}
-      {leads.length ? <div className="card-note"><span className="state"><Telescope />{counted(leads.length, 'new company or post', 'new companies and posts')}</span><a className="link" href="#/jobs/scout">Look at them<ArrowRight /></a></div> : null}</section>
-  </div>;
+      {leads.length ? <div className="card-note"><span className="state"><Telescope />{newLeads(leads.length)}</span><a className="link" href="#/jobs/scout">Look at them<ArrowRight /></a></div> : null}</section>
+  </div></>;
 }

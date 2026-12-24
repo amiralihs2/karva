@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ArrowRight, LoaderCircle, Trash2 } from 'lucide-react';
 import type { Company, JobSettings as Settings, JobsSnapshot } from '../../src/jobs/types.ts';
 import { api } from '../api.ts';
-import { counted, providerNames } from '../jobs.ts';
+import { counted, providerNames, scoutShares } from '../jobs.ts';
 import { useEdit, type JobsController } from '../useJobs.ts';
 import { useUnsaved } from '../unsaved.ts';
 import { useShown } from './JobParts.tsx';
@@ -25,13 +25,13 @@ function SearchSettings({ snapshot, jobs }: { snapshot: JobsSnapshot; jobs: Jobs
     const wrong = limits.find(({ key, min, max }) => { const number = Number(form.value[key]); return !/^\d+$/.test(form.value[key].trim()) || number < min || number > max; });
     if (wrong) { setProblem(`“${wrong.label}” must be a number from ${wrong.min} to ${wrong.max}.`); return; }
     setProblem('');
-    if (await change(Object.fromEntries(limits.map(({ key }) => [key, Number(form.value[key])])))) form.reset();
+    if (await change(Object.fromEntries(limits.map(({ key }) => [key, Number(form.value[key])])))) form.saved(form.value);
   };
   const toggle = (label: string, checked: boolean, patch: (checked: boolean) => Partial<Settings>, options?: { disabled?: boolean; help?: string }) => <div key={label}><label className="check"><input type="checkbox" checked={checked} disabled={busy || options?.disabled} onChange={event => { void change(patch(event.target.checked)); }} />{label}</label>{options?.help ? <p className="helper check-help">{options.help}</p> : null}</div>;
   return <div className="card">
     {error ? <Notice tone="error">{error}</Notice> : null}
     {toggle('Search every hour while Karva is open', settings.automatic, automatic => ({ automatic }))}
-    {toggle('Look for new companies and hiring posts once a day', settings.scoutDaily, scoutDaily => ({ scoutDaily }), { help: 'ChatGPT searches the web. You decide what to follow.' })}
+    {toggle('Let Scout look for new companies and posts once a day', settings.scoutDaily, scoutDaily => ({ scoutDaily }), { help: `${scoutShares} You decide what to follow.` })}
     <fieldset><legend>Where Karva searches</legend><div className="check-list">{sources.map(([key, label]) => { const missing = key === 'adzuna' && !snapshot.adzunaReady; return toggle(label, settings.sources[key] && !missing, checked => ({ sources: { ...settings.sources, [key]: checked } }), missing ? { disabled: true, help: 'Off. Adzuna needs your own free keys. Get them at developer.adzuna.com and start Karva with JOB_AGENT_ADZUNA_APP_ID and JOB_AGENT_ADZUNA_APP_KEY.' } : undefined); })}</div></fieldset>
     <form className="stack full" onSubmit={event => { event.preventDefault(); void save(); }}>{limits.map(({ key, label, min, max, help }) => <div className="field number" key={key}><label htmlFor={`limit-${key}`}>{label}</label><input id={`limit-${key}`} type="number" inputMode="numeric" min={min} max={max} value={form.value[key]} aria-describedby={`limit-${key}-help`} onChange={event => { setProblem(''); form.set({ ...form.value, [key]: event.target.value }); }} /><p className="helper" id={`limit-${key}-help`}>{help}</p></div>)}
       <div className="actions"><button className="button secondary" disabled={busy || !form.dirty} formNoValidate>Save limits</button></div></form>

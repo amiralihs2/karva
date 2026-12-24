@@ -2,7 +2,7 @@ import { ArrowRight } from 'lucide-react';
 import type { JobSummary, Stage } from '../../src/jobs/types.ts';
 import { DueBadge, Score, StageSelect } from '../components/JobParts.tsx';
 import { focusSoon, PageIntro } from '../components/Primitives.tsx';
-import { applicationStages, counted, dueJobs, stageLabels } from '../jobs.ts';
+import { applicationStages, counted, dueJobs, nextDate, stageLabels } from '../jobs.ts';
 import type { JobsController } from '../useJobs.ts';
 import { JobsLoading, LoadProblem } from './JobsPage.tsx';
 
@@ -16,9 +16,10 @@ const columns: { id: string; label: string; stages: Stage[]; empty: string }[] =
 ];
 
 function Application({ job, jobs, closed }: { job: JobSummary; jobs: JobsController; closed: boolean }) {
+  const date = nextDate(job);
   return <li className="application"><div className="application-head"><a className="job-title" href={`#/jobs/${job.id}`}>{job.title}</a>{job.match ? <Score match={job.match} /> : null}</div>
     <p className="job-meta"><span>{job.company}</span>{closed ? <strong>{stageLabels[job.stage]}</strong> : null}</p>
-    {job.nextAction || job.nextActionAt ? <div className="next-step">{job.nextAction ? <p>{job.nextAction}</p> : null}{job.nextActionAt ? <DueBadge date={job.nextActionAt} /> : null}</div> : null}
+    {job.nextAction || date ? <div className="next-step">{job.nextAction ? <p>{job.nextAction}</p> : null}{date ? <DueBadge date={date} /> : null}</div> : null}
     <StageSelect job={job} jobs={jobs} onMoved={() => focusSoon(`stage-${job.id}`)} />
     {jobs.error(`job:${job.id}`) ? <p className="job-why failed" role="alert">{jobs.error(`job:${job.id}`)}</p> : null}</li>;
 }

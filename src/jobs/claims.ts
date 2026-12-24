@@ -1,5 +1,5 @@
 import type { Fact } from '../domain.ts';
-import { isContact } from './docx.ts';
+import { periods, permitLabel, redactContact } from './docx.ts';
 import type { CvEdit, Draft, DraftIssue, Job } from './types.ts';
 
 type JobText = Pick<Job, 'title' | 'company' | 'location' | 'description'>;
@@ -21,8 +21,8 @@ const terms: Term[] = [
   term('pandas'), term('NumPy'), term('SciPy'), term('scikit-learn', 'scikit[- ]learn|sklearn'), term('TensorFlow'), term('PyTorch'), term('Keras'), term('XGBoost'), term('LightGBM'), term('Matplotlib'), term('seaborn'), term('Plotly'), term('Streamlit'), term('OpenCV'), term('spaCy'), term('NLTK'), term('Hugging Face', 'hugging ?face'), term('LangChain'), term('LlamaIndex'), term('OpenAI'), term('MLflow'), term('Kubeflow'), term('Weights & Biases', 'weights (?:&|and) biases|wandb'),
   cased('Spark', 'pyspark|spark'), term('PySpark'), term('Hadoop'), cased('Hive'), term('Kafka'), cased('Flink'), term('Airflow'), cased('Dagster'), cased('Prefect'), term('dbt'), term('Databricks'), cased('Snowflake'), term('BigQuery'), term('Redshift'), cased('Fivetran'), term('Talend'), term('Informatica'), term('Delta Lake'), cased('Iceberg'),
   term('AWS', 'aws|amazon web services', 'sagemaker|ec2|s3'), term('Azure'), term('Google Cloud', 'gcp|google cloud(?: platform)?', 'bigquery|vertex ai'), term('SageMaker'), term('Vertex AI'), term('Docker'), term('Kubernetes', 'kubernetes|k8s'), term('Terraform'), term('Ansible'), term('Jenkins'), term('GitHub Actions'), term('GitLab CI'), term('Git', 'git', 'github|gitlab'), term('Linux', 'linux|ubuntu|debian'),
-  term('Power BI', 'power ?bi'), term('Tableau'), cased('Looker'), term('Qlik', 'qlik(?:view|sense)?|qlik sense'), term('Metabase'), term('Grafana'), cased('Superset'), cased('Excel', 'excel|(?:ms|microsoft) office'), term('Power Query'), term('DAX'), term('Power Automate'), term('Google Analytics'), term('SAP'), term('Salesforce'), term('Jira'), term('Confluence'), cased('Alteryx'), term('KNIME'), term('Jupyter'), term('Figma'),
-  term('Flask'), term('Django'), term('FastAPI'), cased('React'), term('Vue.js', 'vue(?:\\.js)?'), term('Angular'), term('Node.js', 'node\\.?js'), cased('Spring'), term('REST APIs', 'rest(?:ful)?[- ]apis?', 'apis?|fastapi|flask'), term('GraphQL'), term('Selenium'), term('Playwright'),
+  term('Power BI', 'power ?bi'), term('Tableau'), cased('Looker'), term('Qlik', 'qlik(?:view|sense)?|qlik sense'), term('Metabase'), term('Grafana'), cased('Superset'), cased('Excel', 'excel|(?:ms|microsoft) office'), term('Power Query'), { name: 'DAX', pattern: words('DAX(?!-(?:Konzern|Unternehmen|notiert)|[ -](?:compan|30|40))') }, term('Power Automate'), term('Google Analytics'), term('SAP'), term('Salesforce'), term('Jira'), term('Confluence'), cased('Alteryx'), term('KNIME'), term('Jupyter'), term('Figma'),
+  term('Flask'), term('Django'), term('FastAPI'), cased('React'), term('Vue.js', 'vue(?:\\.js)?'), term('Angular'), term('Node.js', 'node\\.?js'), term('Spring', 'Spring(?! (?:(?:19|20)\\d{2}|semester|term)(?!\\p{L}))', undefined, 'u'), term('REST APIs', 'rest(?:ful)?[- ]apis?', 'apis?|fastapi|flask'), term('GraphQL'), term('Selenium'), term('Playwright'),
   term('machine learning', 'machine[- ]learning|maschinelle[ns]? lernen|ml', 'scikit[- ]learn|sklearn|pytorch|tensorflow|keras|xgboost|deep[- ]learning|neural\\p{L}*|neuronal\\p{L}*'),
   term('deep learning', 'deep[- ]learning', 'pytorch|tensorflow|keras|neural net\\p{L}*|neuronal\\p{L}* netz\\p{L}*|transformers?|cnns?'),
   term('NLP', 'nlp|natural[- ]language[- ]processing|sprachverarbeitung', 'spacy|nltk|hugging ?face|llms?|language models?|sprachmodell\\p{L}*|text ?(?:mining|classification)'), term('computer vision', 'computer[- ]vision|bildverarbeitung', 'opencv|image \\p{L}+|bild\\p{L}+'),
@@ -56,19 +56,34 @@ const factText = (fact: Fact) => [fact.label, fact.value, ...(fact.fields ?? [])
 
 const self = /\b(?:I|[Mm]y|[Mm]yself|[Ii]ch|[Mm]ein(?:e[rnms]?)?)\b/g;
 const reader = /\b(?:[Yy]ours?|[Yy]ou|Ihr(?:e[rnms]?)?|Ihnen|Sie|(?:the|this|[Tt]his) (?:role|position|job|posting|team|company|internship|project)|(?:[Dd](?:er|ie|en|as|em)|[Dd]iese[rnms]?) (?:Stelle|Position|Rolle|Ausschreibung|Unternehmen|Team|Praktikum|Projekt))\b/g;
-const wish = /\b(?:learn(?:ing)?|interest(?:ed|s|ing)?|curious|eager|keen|excited|motivat\w+|want|would like|look(?:ing)? forward|new to|not (?:yet|worked|used)|have not|haven't|never|no (?:\w+ )?experience|lack|gap|lernen|kennen\w*|einarbeit\w*|einzuarbeiten|interessier\w*|Interesse|neugierig|reizt|begeister\w*|möchte|würde|freue|neu für|noch nicht|noch k\w+|bisher (?:nicht|k\w+)|keine? (?:\w+ )?(?:Erfahrung|Kenntnisse)|fehl(?:t|en))\b/i;
+const wish = /\b(?:learn(?:ing)?|interest(?:ed|s|ing)?|curious|eager|keen|excited|motivat\w+|want|would like|look(?:ing)? forward|new to|pick(?:ing)? up|not (?:yet|worked|used)|have not|haven't|never|no (?:\w+ )?experience|lack|gap|lernen|kennen(?:zu)?lernen|einarbeit\w*|einzuarbeiten|interessier\w*|Interesse|neugierig|reizt|begeister\w*|möchte|würde|freue|neu für|noch nicht|noch k\w+|bisher (?:nicht|k\w+)|keine? (?:\w+ )?(?:Erfahrung|Kenntnisse)|fehl(?:t|en))\b/i;
+/** Directly before a tool: "no Tableau", "rather than Tableau". */
+const denied = /(?:^|[^\p{L}])(?:no|not|without|never|ohne|nicht|kein\p{L}*|rather than|instead of|statt|anstatt|like about)\s+(?!only |nur )(?:\p{L}+\s+)?$/iu;
+/** After a tool, in the same clause. */
+const later = /(?<!\p{L})(?:(?:is|are|would be) new|(?:ist|wäre) (?:für mich )?neu|würde|möchte|noch n\p{L}+|einarbeiten|einzuarbeiten|lernen|(?:kennen|er)zulernen|nur (?:aus der Theorie|theoretisch)|only (?:from|in) theory|not yet|like to learn|feel familiar)(?!\p{L})/iu;
+/** Claims without a nearby "I": "Having worked with dbt, …", "dabei kam dbt zum Einsatz". */
+const impliedClaim = /^\s*(?:(?:Having|After) (?:\w+ed|built)|As an? (?:\w+ )?(?:experienced|skilled|seasoned|regular|long-time)|Als (?:erfahrene|versierte|langjährige)[rn]?)\b|\bkam(?:en)?\b.*\bzum Einsatz\b|\bzum Einsatz kam(?:en)?\b/i;
+const echoedClaim = /\bso (?:did|do|have) I\b/;
+const clauseBreak = /[,;:](?=\s)|\s[–—-]\s|\b(?:but|however|whereas|aber|jedoch|sondern)\b/g;
 
-/** Whether the words at `index` are presented as something the applicant has or did, judged by the nearest "I" or "you". */
+/** Whether the words at `index` are presented as something the applicant has or did, judged by their clause and the nearest "I" or "you". */
 function claimedByApplicant(sentence: string, index: number, company: string) {
-  const text = sentence.replaceAll('’', "'"), last = (pattern: RegExp) => [...text.matchAll(pattern)].filter(match => match.index < index).at(-1)?.index ?? -1;
+  const text = sentence.replaceAll('’', "'"), breaks = [...text.matchAll(clauseBreak)].map(match => match.index);
+  const start = breaks.findLast(at => at < index) ?? 0, end = breaks.find(at => at > index) ?? text.length, clause = text.slice(start, end);
+  // "dbt and would like to learn Kafka": the wish starts after the "and".
+  const rest = text.slice(index, end).split(/\s(?:and|und)\s(?=(?:I|ich|am|bin|would|möchte|würde|have|habe)\s)/)[0];
+  if (denied.test(text.slice(0, index)) || later.test(rest)) return false;
+  if (echoedClaim.test(text) || impliedClaim.test(clause) && !wish.test(clause)) return true;
+  const last = (pattern: RegExp) => [...text.matchAll(pattern)].filter(match => match.index < index).at(-1)?.index ?? -1;
   const mine = last(self), named = company ? text.toLowerCase().lastIndexOf(company.toLowerCase(), index) : -1, yours = Math.max(last(reader), named);
-  if (mine < 0 && yours < 0) {
-    // "Mit dbt habe ich gearbeitet": the person comes after the tool, but before the next part of the sentence.
-    const rest = text.slice(index).split(/[,;:.]/)[0], me = rest.search(new RegExp(self.source)), you = rest.search(new RegExp(reader.source));
-    return me >= 0 && (you < 0 || me < you) && !wish.test(rest);
-  }
-  return mine > yours && !wish.test(text.slice(mine, index)) && !/^[^,;.]{0,30}(?<!\p{L})(?:is new|are new|ist (?:für mich )?neu|würde|möchte|noch n)/iu.test(text.slice(index));
+  // "Mit dbt habe ich gearbeitet": the person comes after the tool, but before the next part of the sentence.
+  const me = rest.search(new RegExp(self.source)), you = rest.search(new RegExp(reader.source));
+  if (me >= 0 && (you < 0 || me < you) && mine < start && yours < start) return !wish.test(clause);
+  return mine >= 0 && mine > yours && !wish.test(text.slice(mine, index));
 }
+
+const climbing = /\b(?:working (?:on|towards?)|reach(?:ing)?|aim\w*|improving|arbeite\w* (?:ich )?(?:\w+ )?(?:auf|an|daran)|(?:auf|an) \S+ (?:hin)?arbeite\w*|erreichen|verbessere|courses?|\w*kurs)\b/i;
+const aboutPosting = /\b(?:role|position|posting|job|vacancy|Stelle|Rolle|Ausschreibung)\b|\b(?:ask|requir|need|want|look(?:ing)? for|expect|list|request|verlang|forder|gefordert|such|erwart|wünsch|gewünscht|brauch|voraus|benötig)\w*/i;
 
 // ---- Numbers ----
 
@@ -102,7 +117,21 @@ function quantities(text: string): Quantity[] {
     if (last < 0) continue;
     found.push({ value: String(numberWords[match[1].toLowerCase()]), unit: units.find(([, pattern]) => pattern.test(noun[last]))?.[0] ?? '', index: match.index, quote: match[0].slice(0, match[0].indexOf(noun[last]) + noun[last].length) });
   }
+  // In "from 18 to 11 percent" the sign after the second number belongs to both.
+  for (const match of text.matchAll(/(?<!\p{L})(?:(?:from|between|von|zwischen)\s+(\d+(?:[.,]\d+)?)\s*(?:to|and|auf|bis|und)|(\d+(?:[.,]\d+)?)\s*[–—-])\s*\d+(?:[.,]\d+)?\s?(?:%|percent\b|per cent\b|prozent)/giu)) {
+    const at = match.index + match[0].search(/\d/), first = found.find(item => item.index === at);
+    if (first && !first.unit) first.unit = '%';
+  }
   return found;
+}
+/** How long the jobs in the facts lasted, give or take a month, so "18 months" is proven by "03/2023 – 08/2024". */
+function durationKeys(facts: Fact[]) {
+  const now = new Date();
+  return facts.filter(fact => fact.category === 'experience').flatMap(fact => periods(factText(fact))).flatMap(({ from, to = { year: now.getFullYear(), month: now.getMonth() + 1 } }) => {
+    if (!from.month || !to.month) return to.year > from.year ? [`${to.year - from.year}:year`] : [];
+    const months = (to.year - from.year) * 12 + to.month - from.month + 1;
+    return [months - 1, months, months + 1].map(count => `${count}:month`).concat(months > 10 ? [`${Math.floor((months + 1) / 12)}:year`, `${Math.round(months / 6) / 2}:year`] : []);
+  });
 }
 const numberKeys = (text: string) => {
   const keys = new Set<string>();
@@ -129,6 +158,34 @@ function languageLevels(text: string) {
   });
 }
 
+/** Written strictly, so "master data" or a "Scrum Master" is no degree. */
+const degreeNames: [string, RegExp, RegExp][] = [
+  ["Master's", /(?<!Scrum )\bMaster['’]?s\b|\bmaster['’]?s degree|(?<!Scrum )\bMaster(?= (?:of|in|degree|thesis|student|graduate)\b)|(?<=\b(?:einen|den|meine[nm]) )Master\b|\bMaster(?:studium|abschluss|arbeit|student|absolvent|titel|grad)\p{L}*|\bM\.?\s?(?:Sc|Eng)\b\.?/gu, /\bmaster(?!ed|ing|y| data)|\bM\.?\s?(?:Sc|Eng|A)\b|magister|diplom|MBA/i],
+  ["Bachelor's", /\bBachelor\p{L}*(?:['’]s)?|\bB\.?\s?(?:Sc|Eng)\b\.?/gu, /bachelor|\bB\.?\s?(?:Sc|Eng|A)\b/i],
+  ['PhD', /\bPh\.?\s?D\b\.?|\b[Dd]octora(?:te|l)\b|\bDoktor(?:titel|grad|arbeit|and(?:in)?)?\b|\bpromoviert\b|\bPromotion\b/gu, /\bph\.?\s?d\b|doctora|doktor|promo(?:tion|vier)|\bDr\./i],
+  ['MBA', /\bMBA\b/gu, /\bMBA\b/i],
+];
+const ownsDegree = /(?:\b(?:I|and|ich)\b[^.;,]{0,25}\b(?:hold|have|earned|completed|finished|obtained|received|gained|did|habe|besitze|bin)\s+|\b(?:habe|besitze|bin) ich\s+)(?:\p{L}+\s+){0,5}$|\b(?:during|since|through|completed|finished|defended|während|in|seit|nach) (?:my|meine[rmnsr]?)\s+(?:\p{L}+\s+)?$|\b(?:with|mit) (?:an?|my|eine[mr]?|meine[mr]?)\s+(?:\p{L}+\s+)?$|\bas an?\s+(?:\p{L}+\s+)?$|\bals\s+(?:\p{L}+\s+)?$/iu;
+const otherDegreeUse = /^['’s\s-]*(?:positions?|program\w*|applications?|opportunit\w*|projects?|roles?|students|studierende\w*|stelle\w*|supervisors?|courses?|seminars?|studiengang\w*)\b/i;
+const future = /\b(?:will|would|could|plan\w*|hope|aim\w*|start\w*|begin\w*|pursu\w*|apply\w*|next|werde|würde|möchte|könnte|plane|beginne\w*|starte\w*|anstrebe|strebe|bewerbe)\b/i;
+
+// ---- Responsibility and awards ----
+
+const people = '(?:teams?|people|staff|budgets?|departments?|divisions?|groups?|employees|colleagues|students|abteilung\\p{L}*|budgets?|mitarbeit\\p{L}*|personal|gruppe\\p{L}*|bereich\\p{L}*)';
+/** Words that raise a role, with the words of a source that support them. */
+const upgrades: { pattern: RegExp; proof: RegExp; problem: string }[] = [
+  {
+    pattern: new RegExp(`(?<!\\p{L})(?:(?<!(?:was|were|been|is|are|being) )(?:led|supervised|headed)(?! (?:to|by|me|us)(?!\\p{L}))|I (?:currently |also )?lead(?! to)|managed(?= (?:\\p{L}+ ){0,3}${people}(?!\\p{L}))|(?:responsible for|in charge of|verantwortlich für)(?= (?:\\p{L}+ ){0,3}${people}(?!\\p{L}))|geleitet|leitete|leite(?![^.;]* (?:ab|her|weiter)(?!\\p{L}))|(?:[Tt]eam|[Aa]bteilung|[Gg]ruppe)(?: \\p{L}+){0,3} geführt|verantwortete?t?)(?!\\p{L})|^\\W*(?:Leading|Head of|Leitung (?=de[sr]|eine[rs]|von))(?!\\p{L})`, 'giu'),
+    proof: /(?<!\p{L})(?:led|lead(?:ing|er|ership)?|head(?:ed|ing)?|manag(?:ed?|es|ing|ement|er)|supervis\p{L}+|responsib\p{L}+|in charge|geleitet|leit(?:e|ete|eten|ung|end)|(?:team|projekt|abteilungs|gruppen)leit\p{L}+|geführt|führ(?:te|ung)|verantwort\p{L}+)(?!\p{L})/iu, problem: 'says more than the profile facts behind this text',
+  },
+  {
+    pattern: /(?<!\p{L})(?:won(?!['’]t)|(?:was|were|been) awarded|(?:wurde|worden|bin)(?= [^.;]{0,60}ausgezeichnet(?!\p{L}))|(?:Preis|Wettbewerb|Hackathon|Auszeichnung|Award)\p{L}*(?= [^.;]{0,40}(?:gewonnen|erhalten)))(?!\p{L})/giu,
+    proof: /(?<!\p{L})(?:won|win(?:ner)?|award\p{L}*|prize|place|scholarship|gewonnen|gewann|\p{L}*preis\p{L}*|ausgezeichnet|auszeichnung\p{L}*|platz|sieger\p{L}*|\p{L}*stipendi\p{L}*)(?!\p{L})/iu, problem: 'names a success that the profile facts behind this text do not show',
+  },
+];
+/** "My supervisor managed …" and "my reports led …" are about somebody or something else. */
+const someoneElse = /(?<!\p{L})my (?:\p{L}+ ){1,2}$|(?<!\p{L})(?:my|our|the|mein\p{L}*|unser\p{L}*|der|die) (?:\p{L}+ )?(?:manager|professor\p{L}*|supervisor|boss|team|colleagues?|chef\p{L}*|betreuer\p{L}*|kolleg\p{L}*|vorgesetzte\p{L}*)\s+$/iu;
+
 const degrees: [string, RegExp][] = [["Master's", /\bmaster(?!ed|ing|y)\p{L}*(?:['’]s)?|\bM\.?\s?Sc\b\.?|\bM\.?\s?Eng\b\.?/giu], ["Bachelor's", /\bbachelor\p{L}*(?:['’]s)?|\bB\.?\s?Sc\b\.?|\bB\.?\s?Eng\b\.?/giu], ['PhD', /\bPh\.?\s?D\b\.?|\bdoctorate\b|\bdoctoral\b|\bpromotion\b/giu]];
 const ongoing = /in progress|ongoing|current(?:ly)?|studying|present|expected|not (?:yet )?(?:completed|finished)|laufend|heute|derzeit|voraussichtlich|noch nicht|studiere/i;
 const finished = /\b(?:completed|finished|graduated|earned|obtained|received|awarded|graduate|holder|degree holder|(?:I|and) (?:hold|have) (?:a|an|the)|holding (?:a|an|the)|with a|abgeschlossen\w*|absolviert\w*|erworben\w*|erhalten|Absolvent\w*|abschluss)\b/giu;
@@ -150,11 +207,18 @@ const legalForm = '(?:GmbH|AG|SE|KGaA|KG|UG|e\\.\\s?V\\.|Inc\\.?|Ltd\\.?|LLC|Cor
 const commonNames = new Set(('a1 a2 b1 b2 c1 c2 i ai ki it cv csv ceo cto cfo b2b b2c gdpr dsgvo roi covid gmbh ag se kg ug ok pdf api apis kpi kpis hr ui ux eu uk us usa de en id faq qa msc bsc ma ba phd mba m.sc b.sc ects gpa ' +
   'january february march april may june july august september october november december monday tuesday wednesday thursday friday saturday sunday ' +
   'german english french spanish italian persian arabic turkish germany europe european international master masters bachelor bachelors university thesis working student internship intern ' +
-  'data science scientist engineer engineering analyst analytics analysis computer artificial intelligence business machine learning software developer mr mrs ms dr prof').split(' '));
+  'spring summer autumn fall winter dax iphone linkedin github readme kpis csv json html data science scientist engineer engineering analyst analytics analysis computer artificial intelligence business machine learning software developer mr mrs ms dr prof').split(' '));
 const greetingWords = new Set(('dear hello hi hey good morning day sir madam or and hiring recruiting recruitment talent acquisition people human resources hr team manager managers committee ms mr mrs mx dr prof professor the to whom it may concern all everyone ' +
   'sehr geehrte geehrter geehrtes geehrten damen und herren herr frau liebe lieber liebes hallo guten tag moin team vom von der des personal personalabteilung recruitingteam personalteam an das zusammen').split(' '));
 const shaped = /(?<![\p{L}\p{N}.@/-])(?:\p{Lu}\p{Ll}+\p{Lu}\p{L}*|\p{Ll}+\p{Lu}\p{L}+|\p{Lu}{2,6}\d{0,2}s?|\p{L}{2,}\.(?:js|ai|io))(?![\p{L}\p{N}])/gu;
 const companyCore = (company: string) => company.replace(new RegExp(`[,\\s]*(?<!\\p{L})(?:${legalForm}|& Co\\.?)(?!\\p{L})`, 'gu'), '').replace(/\(.*?\)/g, '').replace(/\s+/g, ' ').trim();
+
+/** German writes every noun with a capital letter, so only a word right after "bei" counts, and only without the form of a normal noun. */
+const germanEmployer = /(?<!\p{L})[Bb]ei(?:m| der| dem| den)? ((?:Deutsche|Bayerische|Technische|Österreichische|Schweizer|Erste|Neue|Nord\p{Ll}+|Süd\p{Ll}+)[nrs]? \p{Lu}[\p{L}-]+|(?<=ei )\p{Lu}[\p{L}\p{N}&-]*(?: \p{Lu}[\p{L}\p{N}&-]*){0,2})/gu;
+const plainNoun = /(?:en|ern|eln|ung|keit|heit|ion|arbeit|schaft|tät|ment|ing|se|nis|tum|ik)$|^(?:Ihr\p{L}*|Sie|Frau|Herrn?|Prof|Dr|Bedarf|Interesse|Beginn|Start|Ende|Abgabe|Projekt\p{L}*|Kund\p{L}*|Team\p{L}*|Einsatz|Umgang|Aufbau|Entwurf|Betrieb|Verkauf|Einkauf|Kontakt|Rückfragen?|Export|Import|Support|Problem\p{L}*|Zeitdruck|Stress|Tests?|Reviews?|Workshops?|Meetings?|Events?|Reports?|Dashboards?|Releases?|Audits?)$/u;
+const closingWords = new Set(('kind best warm warmest regards wishes sincerely yours faithfully truly respectfully thank you many thanks with and mit freundlichen freundliche freundlichem grüßen grüßen grüsse grüße gruß gruss herzliche herzlichen beste besten viele vielen dank und aus nach').split(' '));
+/** For statements that may well be true but need the user, not a repair. */
+export const unconfirmed = 'Your profile does not say this. Check that it is true.';
 
 // ---- Check ----
 
@@ -168,7 +232,7 @@ export function checkDraft(options: { cvEdits: CvEdit[]; letter: Draft['letter']
     if (!issues.some(issue => issue.where === where && issue.problem === problem && issue.quote === quote)) issues.push({ where, quote: quote.slice(0, 300), problem, by: 'code' });
   };
   // A house or phone number must not prove a number in the text.
-  const profileNumbers = numberKeys(facts.filter(fact => !isContact(fact.value)).map(factText).join(' \n ')), postingNumbers = numberKeys(posting), profileLevels = languageLevels(profile), open = openDegrees(facts);
+  const profileNumbers = new Set([...numberKeys(redactContact(facts.filter(fact => fact.category !== 'identity' || permitLabel.test(fact.label)).map(factText).join(' \n '))), ...durationKeys(facts)]), postingNumbers = numberKeys(posting), profileLevels = languageLevels(profile), open = openDegrees(facts);
   const everything = [profile, posting, ...cvEdits.map(edit => edit.original), ...cvEdits.map(edit => edit.text), ...letter.paragraphs.map(item => item.text)].join(' \n ');
   // A word that also appears without its capital letter is a normal word, not a name.
   const lowercase = new Set(everything.match(/(?<![\p{L}\p{N}])\p{Ll}[\p{L}\p{N}]*/gu));
@@ -178,29 +242,35 @@ export function checkDraft(options: { cvEdits: CvEdit[]; letter: Draft['letter']
   const placeholders = (where: string, text: string, original = '') => {
     for (const [match] of text.matchAll(/\[[^\]\n]{1,60}\]|\{\{?[^}\n]{1,60}\}?\}|<\p{L}[^>\n]{0,40}>|\b(?:XX+|TODO|TBD|Lorem ipsum)\b|_{3,}/gu)) if (!original.includes(match)) report(where, match, 'This is a placeholder. Replace it with the real text or delete it.');
   };
-  const checkText = (where: string, text: string, original: string | undefined, german: boolean) => {
-    const inCv = original !== undefined, own = `${profile} \n ${original ?? ''}`;
+  /** `strict`: a short line such as the subject, where every claim is about the applicant and only `allowed` words come from the posting. */
+  const checkText = (where: string, text: string, { original, german, factIds = [], strict }: { original?: string; german: boolean; factIds?: string[]; strict?: boolean }) => {
+    const inCv = original !== undefined, own = `${profile} \n ${original ?? ''}${strict ? ` \n ${job.title} \n ${job.company}` : ''}`;
+    // Any fact id proves that a paragraph has a source; a bigger role must be in one of the facts it names.
+    const cited = facts.filter(fact => factIds.includes(fact.id)), source = `${(userEdited || !cited.length ? facts : cited).map(factText).join(' \n ')} \n ${original ?? ''}`;
     const originalNumbers = numberKeys(original ?? ''), parts = sentences(text), handled = new Set<string>();
     for (const part of parts) {
       for (const { value, unit, index, quote } of quantities(part.text)) {
         const key = `${value}:${unit}`;
         if (profileNumbers.has(key) || originalNumbers.has(key)) continue;
         // Numbers about the company may come from the posting; numbers about the applicant may not.
-        if (!inCv && postingNumbers.has(key) && !claimedByApplicant(part.text, index, company)) continue;
+        if (!inCv && postingNumbers.has(key) && (strict ? !unit : !claimedByApplicant(part.text, index, company))) continue;
+        if (!inCv && (postingNumbers.has(key) && /^\S+\s?-?(?:hours?|hrs|h|Stunden|Std|Wochenstunden)(?!\p{L})/iu.test(part.text.slice(index)) || /^20\d{2}$/.test(value) && Number(value) >= new Date().getFullYear() && Number(value) < new Date().getFullYear() + 8)) { report(where, quote, unconfirmed); continue; }
         report(where, quote, !inCv && !postingNumbers.has(key) ? `“${quote}” is not in your profile and not in the posting. Correct it or remove it.` : `“${quote}” is not in your profile. Correct it or remove it.`);
       }
-      const claims = (index: number) => inCv || claimedByApplicant(part.text, index, company);
+      const claims = (index: number) => inCv || strict || claimedByApplicant(part.text, index, company);
       for (const item of terms) {
-        const match = part.text.match(item.pattern);
+        const matches = [...part.text.matchAll(new RegExp(item.pattern, `${item.pattern.flags}g`))], match = matches.find(found => claims(found.index)) ?? matches[0];
         if (!match || known(item, own)) continue;
         for (const piece of [match[0], ...match[0].split(/[^\p{L}\p{N}]+/u)]) handled.add(piece.toLowerCase());
         const inPosting = !inCv && known(item, posting);
-        if (inPosting && !claims(match.index!)) continue;
+        if (inPosting && !claims(match.index)) continue;
         if (!inCv && !inPosting && wish.test(part.text)) continue;
         report(where, match[0], inPosting ? `The posting asks for ${match[0]}, but it is not in your profile. Do not present it as your own skill.` : `${match[0]} is not in your profile. Remove it, or add it to your profile if it is true.`);
       }
       for (const { language, level, exact, rank, index, quote } of languageLevels(part.text)) {
-        if (!inCv && !claims(index)) continue;
+        // "German C1 and English C1 let me …" has no "I" before it; "C1 is required" is about the job.
+        if (!claims(index) && !(language && exact && !aboutPosting.test(part.text) && !wish.test(part.text))) continue;
+        if (!inCv && climbing.test(part.text)) continue;
         const same = [...profileLevels, ...languageLevels(original ?? '')].filter(item => !language || item.language === language);
         if (exact ? same.some(item => item.exact && item.level.toLowerCase() === level.toLowerCase()) : same.some(item => item.rank >= rank)) continue;
         // "proficient in Python" is no language level.
@@ -218,17 +288,38 @@ export function checkDraft(options: { cvEdits: CvEdit[]; letter: Draft['letter']
           report(where, part.text.slice(start, end), `This sounds as if your ${name} degree is finished. Your profile says you are still studying.`);
         }
       }
+      for (const [name, pattern, proof] of degreeNames) {
+        if (proof.test(own)) continue;
+        const match = [...part.text.matchAll(pattern)].find(found => !otherDegreeUse.test(part.text.slice(found.index + found[0].length))
+          && (inCv || strict || (found[0] === 'promoviert' || ownsDegree.test(part.text.slice(0, found.index))) && !future.test(part.text) && claims(found.index)));
+        if (match) report(where, match[0], `Your profile does not name a ${name} degree. Remove it, or add it to your profile if it is true.`);
+      }
+      for (const { pattern, proof, problem } of upgrades) {
+        if (proof.test(source)) continue;
+        const match = [...part.text.matchAll(pattern)].find(found => claims(found.index + (/^I /.test(found[0]) ? 2 : 0)) && !someoneElse.test(part.text.slice(0, found.index)));
+        if (match) report(where, match[0].trim(), `“${match[0].trim()}” ${problem}. Use the words of your profile.`);
+      }
       const names = new Map<string, number>();
       for (const match of part.text.matchAll(shaped)) if (!/In(?:nen)?$/.test(match[0])) names.set(match[0], match.index);
       for (const match of part.text.matchAll(new RegExp(`(?:\\p{Lu}[\\p{L}\\p{N}&-]*\\s){1,3}${legalForm}(?!\\p{L})`, 'gu'))) names.set(match[0], match.index);
-      const tokens = part.text.match(/\p{L}[\p{L}'’-]*/gu) ?? [], capitals = tokens.filter(word => /^\p{Lu}/u.test(word)).length;
-      // German writes every noun with a capital letter, and headings do the same in English.
-      if (!german && capitals <= Math.max(3, tokens.length * 0.5)) for (const match of part.text.matchAll(/(?<=[\p{L}\p{N},)]["”’]?\s)\p{Lu}[\p{L}\p{N}]*(?:[-'’]\p{L}+)*/gu)) names.set(match[0].replace(/['’]s$/, ''), match.index);
+      const add = (pattern: RegExp) => { for (const match of part.text.matchAll(pattern)) names.set((match[1] ?? match[0]).replace(/['’]s$/, ''), match.index); };
+      add(/(?<!\p{L})[Ee]x-(\p{Lu}\p{L}+)/gu);
+      if (german) { for (const match of part.text.matchAll(germanEmployer)) if (!match[1].split(' ').some((word, at) => plainNoun.test(word) && !(at === 0 && match[1].includes(' ')))) names.set(match[1], match.index); }
+      else {
+        // In a heading every longer word has a capital letter, and a subject is mostly a job title, so there only a word after "at" or "from" is a name.
+        // In a sentence the first word, "I" and known words do not count.
+        const tokens = part.text.match(/\p{L}[\p{L}'’-]*/gu) ?? [], heading = strict || tokens.length > 2 && !tokens.some(word => /^\p{Ll}{4,}/u.test(word) && !/^(?:with|from|into|over|under|through|using)$/.test(word));
+        const inner = tokens.slice(1).filter(word => word !== 'I' && !(/^\p{Lu}/u.test(word) && has(own, word))), capitals = inner.filter(word => /^\p{Lu}/u.test(word)).length;
+        if (heading) add(/(?<!\p{L})(?:at|from) (\p{Lu}[\p{L}\p{N}]*)/gu);
+        else if (capitals <= Math.max(3, inner.length * 0.5)) add(/(?<=[\p{L}\p{N},)]["”’]?\s)\p{Lu}[\p{L}\p{N}]*(?:[-'’]\p{L}+)*/gu);
+      }
       for (const [name, index] of names) {
         const key = name.toLowerCase(), pieces = key.split(/[-\s]/);
         if (handled.has(key) || pieces.every(piece => commonNames.has(piece) || commonNames.has(piece.replace(/['’]?s$/, '')) || lowercase.has(piece) || handled.has(piece)) || pieces.some(piece => handled.has(piece))) continue;
-        if (has(own, name) || has(own, name.replace(/s$/, '')) || terms.some(item => item.pattern.test(name) && known(item, own))) continue;
-        if (!inCv && (has(posting, name) || has(posting, name.replace(/s$/, '')))) {
+        // "bei der Deutschen Bahn" is the "Deutsche Bahn" of the profile.
+        const base = name.replace(/^(\p{L}+e)[nrs] /u, '$1 ');
+        if (has(own, name) || has(own, base) || has(own, name.replace(/s$/, '')) || terms.some(item => item.pattern.test(name) && known(item, own))) continue;
+        if (!inCv && (has(posting, name) || has(posting, base) || has(posting, name.replace(/s$/, '')))) {
           // A person, city or product from the posting is fine; an all-capitals or mixed-case name may be a tool the applicant never used.
           if (new RegExp(`^(?:${shaped.source.replace(/^\(\?<!.*?\)/, '')})$`, 'u').test(name) && claims(index) && /\b(?:used?|using|experience (?:with|in)|skills? in|knowledge of|worked with|built with|genutzt|Erfahrung(?:en)? (?:mit|in)|Kenntnisse in|gearbeitet)\b/.test(part.text)) report(where, name, `The posting mentions ${name}, but it is not in your profile. Do not present it as your own experience.`);
           continue;
@@ -247,19 +338,30 @@ export function checkDraft(options: { cvEdits: CvEdit[]; letter: Draft['letter']
   };
 
   for (const edit of cvEdits) {
-    if (edit.action === 'remove') continue;
-    const where = `cv:${edit.paragraph}`;
+    const where = `cv:${edit.paragraph}`, before = periods(edit.original), now = new Set(periods(edit.text).map(period => period.key));
+    if (edit.action === 'remove') {
+      if (before.length && !userEdited) report(where, '', `This removes a line with the period “${before[0].text}”. Check that you want to leave it out.`);
+      continue;
+    }
     placeholders(where, edit.text, edit.original);
-    checkText(where, edit.text, edit.original, isGerman(`${edit.text} ${edit.original}`));
+    checkText(where, edit.text, { original: edit.original, german: isGerman(`${edit.text} ${edit.original}`), factIds: edit.factIds });
+    if (before.length && (now.size !== new Set(before.map(period => period.key)).size || before.some(period => !now.has(period.key)))) report(where, periods(edit.text).find(period => !before.some(item => item.key === period.key))?.text ?? '', `Your CV gives the period “${before.map(period => period.text).join('”, “')}” here. Keep it as it is.`);
     if (!userEdited && !edit.factIds.some(id => ids.has(id))) report(where, edit.text, 'Karva could not link this change to a confirmed fact in your profile. Check that it is true.');
   }
 
   const german = isGerman(letter.paragraphs.map(item => item.text).join(' '));
   for (const [where, text] of [['letter:subject', letter.subject], ['letter:greeting', letter.greeting], ['letter:closing', letter.closing]] as const) placeholders(where, text);
+  checkText('letter:subject', letter.subject, { german, strict: true });
+  const digits = letter.greeting.match(/\S*\d\S*/)?.[0];
+  if (digits && !has(posting, digits)) report('letter:greeting', digits, 'A greeting needs no number. Remove it.');
+  // The closing is only a phrase; the user may add a sentence, but no claim may hide here.
+  const ending = letter.closing.replace(/\[[^\]\n]*\]/g, ''), wordsOfEnding = ending.match(/[\p{L}\p{N}.]*[\p{L}\p{N}]/gu) ?? [];
+  if (/\d/.test(ending) || !userEdited && (wordsOfEnding.length > 6 || wordsOfEnding.some(word => /^\p{Lu}/u.test(word) && !closingWords.has(word.toLowerCase()) && !has(profile, word)))
+    || open.some(([, pattern]) => ending.match(pattern)) || degreeNames.some(([, pattern, proof]) => ending.match(pattern) && !proof.test(profile)) || terms.some(item => item.pattern.test(ending) && !known(item, profile))) report('letter:closing', letter.closing.trim(), 'The closing should only be a short phrase such as “Kind regards”. Remove the rest.');
   letter.paragraphs.forEach((paragraph, index) => {
     const where = `letter:${index}`;
     placeholders(where, paragraph.text);
-    checkText(where, paragraph.text, undefined, german || isGerman(paragraph.text));
+    checkText(where, paragraph.text, { german: german || isGerman(paragraph.text), factIds: paragraph.factIds });
     const quote = paragraph.postingQuote.trim().replace(/^["“„']+|["”“'.…]+$/g, '');
     if (quote && !plain(posting).includes(plain(quote))) report(where, paragraph.postingQuote.trim(), 'These words are not in the posting. Check that this paragraph describes the job correctly.');
     if (userEdited) return;

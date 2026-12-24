@@ -110,6 +110,7 @@ export class WorkspaceService {
   async disconnect() {
     if (this.active) throw new AppError(409, 'Wait for analysis to finish before disconnecting.');
     await this.makeRoom?.();
+    await this.store.settled();
     await withCredentialLock(async () => {
       await unlink(join(this.dir, 'credentials.json')).catch(error => {
         if (error.code !== 'ENOENT') throw error;
@@ -156,5 +157,5 @@ export class WorkspaceService {
     this.database.saveDraft(updated, revision);
     return updated;
   }
-  async close() { this.cancelAnalysis(); await this.waitForAnalysis(); this.database.close(); }
+  async close() { this.cancelAnalysis(); await this.waitForAnalysis(); await this.store.settled(); this.database.close(); }
 }

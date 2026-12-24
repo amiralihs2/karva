@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Fact, SearchTrack } from '../src/domain.ts';
 import type { DraftIssue, JobSummary, SearchRun } from '../src/jobs/types.ts';
-import { ago, contactDetails, dueJobs, dueState, jobAge, placeIssues, runResult, searchJobs, searchLinks, webUrl } from '../web/jobs.ts';
+import { ago, clearForm, contactDetails, dayOf, dueJobs, dueState, hasApplied, hasOldChecks, hasTyped, jobAge, leftOut, nextDate, placeIssues, runNotes, runResult, scoutShares, searchJobs, searchLinks, showForm, webUrl, type JobForms } from '../web/jobs.ts';
+import { afterSave } from '../web/useJobs.ts';
 
 const now = new Date('2026-12-24T12:00:00Z');
 const job = (id: string, extra: Partial<JobSummary> = {}): JobSummary => ({ id, key: id, source: 'arbeitnow', sourceId: id, url: `https://jobs.example.org/${id}`, title: 'Working Student Data', company: 'Kiesel Labs', location: 'Berlin', remote: false, foundAt: '2026-12-24T09:00:00Z', lastSeenAt: '2026-12-24T09:00:00Z', alsoOn: [], trackIds: ['a'], relevance: 50, stage: 'new', notes: '', nextAction: '', ...extra });
@@ -20,6 +21,7 @@ test('ages are exact for times and never claim hours for a plain date', () => {
   assert.equal(ago('2026-10-01', now), 'on 1 Oct');
   assert.equal(ago('2026-12-24T13:00:00Z', now), 'just now');
   assert.equal(ago('soon', now), '');
+  assert.deepEqual([dayOf('2026-12-24'), dayOf('2026-12-24T23:30:00Z')], ['2026-12-24', '2026-12-25']);
   assert.equal(jobAge({ postedAt: 'unknown', foundAt: '2026-12-24T09:00:00Z' }, now), 'found 3 h ago');
 });
 
@@ -29,7 +31,52 @@ test('next steps are due by the date in Germany', () => {
   assert.equal(dueState('2026-12-25', now).label, 'Due tomorrow');
   // 23:30 UTC is already the next day in Berlin.
   assert.equal(dueState('2026-12-25', new Date('2026-12-24T23:30:00Z')).label, 'Due today');
-  assert.deepEqual(dueJobs([job('later', { nextActionAt: '2026-12-30' }), job('now', { nextActionAt: '2026-12-24' }), job('old', { nextActionAt: '2026-12-01' }), job('gone', { nextActionAt: '2026-12-01', stage: 'dismissed' })], now).map(({ id }) => id), ['old', 'now']);
+  assert.deepEqual(dueJobs([job('later', { nextActionAt: '2026-12-30' }), job('now', { nextActionAt: '2026-12-24' }), job('old', { nextActionAt: '2026-12-01' }), job('gone', { nextActionAt: '2026-12-01', stage: 'dismissed' }), job('no', { nextActionAt: '2026-12-24', stage: 'rejected' }), job('back', { nextActionAt: '2026-12-24', stage: 'withdrawn' })], now).map(({ id }) => id), ['old', 'now']);
+});
+
+test('closed applications have no due date and an earlier stage is not applied', () => {
+  assert.equal(nextDate(job('a', { nextActionAt: '2026-12-24', stage: 'interview' })), '2026-12-24');
+  for (const stage of ['rejected', 'withdrawn', 'dismissed'] as const) assert.equal(nextDate(job('a', { nextActionAt: '2026-12-24', stage })), undefined);
+  assert.deepEqual((['new', 'saved', 'preparing', 'dismissed', 'applied', 'interview', 'offer', 'rejected', 'withdrawn'] as const).filter(hasApplied), ['applied', 'interview', 'offer', 'rejected', 'withdrawn']);
+});
+
+test('old checks are announced only for jobs Karva checks again', () => {
+  const old = { ...match(90, 'apply'), stale: true };
+  assert.equal(hasOldChecks([job('a', { match: match(90, 'apply') }), job('b', { match: old, stage: 'applied' }), job('c', { match: old, stage: 'dismissed' })]), false);
+  assert.equal(hasOldChecks([job('a', { match: old, stage: 'saved' })]), true);
+});
+
+test('many requirements without a quote make the result uncertain', () => {
+  const requirements = (count: number) => Array.from({ length: count }, () => ({ requirement: 'SQL', quote: 'SQL', importance: 'must' as const, status: 'met' as const, factIds: [], note: '' }));
+  assert.equal(leftOut({ requirements: requirements(4) }), undefined);
+  assert.equal(leftOut({ dropped: 0, requirements: [] }), undefined);
+  assert.deepEqual(leftOut({ dropped: 1, requirements: requirements(6) }), { count: 1, uncertain: false });
+  assert.deepEqual(leftOut({ dropped: 1, requirements: requirements(2) }), { count: 1, uncertain: true });
+  assert.deepEqual(leftOut({ dropped: 3, requirements: requirements(11) }), { count: 3, uncertain: true });
+});
+
+test('text typed while a save runs is kept', () => {
+  const sent = { notes: 'first' }, more = { value: { notes: 'first and more' } };
+  assert.equal(afterSave({ value: { notes: 'first' } }, sent), undefined);
+  assert.equal(afterSave(more, sent), more);
+  assert.equal(afterSave(undefined, sent), undefined);
+});
+
+test('each Scout post has its own form, and only typed text counts as unsaved', () => {
+  const type = (state: JobForms, description: string): JobForms => ({ ...state, forms: { ...state.forms, [state.open!]: { ...state.forms[state.open!], value: { ...state.forms[state.open!].value, description } } } });
+  const post = { title: 'Student wanted', company: 'Kiesel Labs', url: 'https://posts.example.org/1', location: '' };
+  let state = type(showForm({ forms: {} }), 'A long pasted posting');
+  state = showForm({ forms: state.forms }, post);
+  assert.equal(state.forms[state.open!].value.title, 'Student wanted');
+  assert.equal(state.forms[state.open!].value.description, '');
+  state = showForm({ forms: state.forms });
+  assert.equal(state.forms[state.open!].value.description, 'A long pasted posting');
+  assert.equal(hasTyped(state), true);
+  state = clearForm(state);
+  assert.equal(state.open, undefined);
+  assert.equal(hasTyped(state), false);
+  assert.equal(hasTyped(showForm({ forms: {} }, post)), false);
+  assert.equal(hasTyped(type(showForm({ forms: {} }, post), 'x')), true);
 });
 
 test('only web links can be opened', () => {
@@ -51,7 +98,17 @@ test('jobs are ranked by fit, unchecked before unsuitable, and filtered', () => 
 test('a finished search is one short sentence', () => {
   const run: SearchRun = { id: 'r', status: 'completed', trigger: 'user', step: 'write', startedAt: '', found: 1424, added: 5, matched: 6, drafted: 0, leads: 0, notes: [], sources: [{ source: 'arbeitnow', status: 'ok', fetched: 1400, kept: 20 }, { source: 'lever', status: 'ok', fetched: 24, kept: 3 }] };
   assert.equal(runResult(run), '1,424 read, 23 fit your tracks, 5 new, 6 checked');
-  assert.match(runResult({ ...run, drafted: 1, leads: 1 }), /documents written for 1, 1 new lead$/);
+  assert.match(runResult({ ...run, drafted: 1, leads: 1 }), /documents written for 1, 1 new company or post$/);
+  assert.match(runResult({ ...run, leads: 3 }), /3 new companies and posts$/);
+  const stopped = 'Your ChatGPT plan’s limit is reached for now.';
+  assert.deepEqual(runNotes({ ...run, aiStopped: stopped, notes: [stopped, '18 more jobs are waiting for tomorrow.'] }), { stopped, notes: ['18 more jobs are waiting for tomorrow.'], nothingRead: false });
+  const offline = { ...run, notes: ['ChatGPT is not connected, so Karva did not check the jobs.'] };
+  assert.deepEqual([runNotes(offline).notes.length, runNotes(offline, false).notes.length], [1, 0]);
+  assert.equal(runNotes({ ...run, sources: [], notes: ['All job sources are switched off.'] }).nothingRead, true);
+});
+
+test('the texts say which profile data a web search uses', () => {
+  for (const word of ['search the web', 'search tracks', 'field of study', 'skills', 'languages']) assert.ok(scoutShares.includes(word), word);
 });
 
 test('search links carry the role, place and the last day', () => {

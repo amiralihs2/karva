@@ -61,6 +61,12 @@ test('places keeps all offices without repeating one', () => {
   assert.equal(places(['Essen', 'Hessen, Germany']), 'Essen; Hessen, Germany');
 });
 
+test('places stays fast with thousands of offices', () => {
+  const started = Date.now(), joined = places(Array.from({ length: 200_000 }, (_, index) => `Office ${index}, Germany`));
+  assert.ok(Date.now() - started < 1000); assert.equal(joined.split('; ').length, 50);
+  assert.ok(places(['x'.repeat(100_000)]).length <= 200);
+});
+
 test('parseBoardUrl accepts the public career-page forms', () => {
   const cases: [string, BoardProvider, string][] = [
     ['https://boards.greenhouse.io/beispiel', 'greenhouse', 'beispiel'], ['https://job-boards.greenhouse.io/beispiel/jobs/123?x=1', 'greenhouse', 'beispiel'],
@@ -143,6 +149,17 @@ test('smartrecruiters: reads all pages, but details only for the closest titles'
   assert.equal(result.postings.length, 40); assert.equal(result.companies[0]!.openJobs, 230);
   assert.deepEqual({ ...result.postings[0], companyId: undefined }, { source: 'smartrecruiters', sourceId: 'BeispielAG:229', url: 'https://jobs.smartrecruiters.com/BeispielAG/229', title: 'Werkstudent Datenanalyst (m/w/d)', company: 'Firma 1', companyId: undefined, location: 'Berlin, Germany', remote: false, description: 'Tasks\nSQL\n\nProfile\n- Python', postedAt: '2026-12-23T11:59:28.129Z' });
 });
+test('smartrecruiters: data jobs come before unrelated student jobs, and adverts that never end are skipped', async () => {
+  const data = ['Data Analyst', 'Datenanalyst (m/w/d)', 'Werkstudent Datenanalyse', 'Junior Data Analyst'], answer = smart(70, (index) => data[index - 60] ?? (index > 63 ? 'Data Analyst Classic' : 'Werkstudent Autovermietung'));
+  const net = network((url) => {
+    const found = answer(url) as { body: { content?: { id: string; releasedDate: string }[] } };
+    for (const job of found.body.content ?? []) job.releasedDate = new Date(seconds(Number(job.id) > 63 ? 400 : Number(job.id) >= 60 ? 60 : 1) * 1000).toISOString();
+    return found;
+  });
+  const { postings } = await collect({ settings: only({ companies: true }), tracks: [track({ employmentTypes: ['Job', 'Working student'] })], companies: [company('1', 'smartrecruiters', 'BeispielAG')], signal: signal(), fetch: net.transport });
+  assert.deepEqual(postings.slice(0, 4).map((entry) => entry.title).sort(), [...data].sort());
+  assert.equal(postings.length, 40); assert.ok(!postings.some((entry) => entry.title === 'Data Analyst Classic'));
+});
 test('smartrecruiters: one failed detail is skipped, an unknown company is an error', async () => {
   const answer = smart(3, () => 'Analyst');
   assert.equal((await board('smartrecruiters', 'BeispielAG', (url) => url.pathname.endsWith('/1') ? { status: 500, body: '' } : answer(url))).length, 2);
@@ -216,6 +233,18 @@ test('adzuna: only runs with keys and never shows them', async () => {
   assert.equal(refused.reports[0]!.status, 'failed'); assert.match(refused.reports[0]!.error!, /Adzuna did not accept/);
   const broken = await collect({ ...options, adzuna: keys, fetch: network((url) => new Error(url.href)).transport });
   assert.doesNotMatch(JSON.stringify([refused, broken]), /geheim/);
+});
+
+test('adzuna: tracks for towns ask for these towns, all others for Germany', async () => {
+  const asked = async (...locations: string[][]) => {
+    const net = network(() => ({ body: { results: [] } }));
+    await collect({ settings: only({ adzuna: true }), tracks: locations.map((entry) => track({ locations: entry })), companies: [], signal: signal(), adzuna: { appId: 'a', appKey: 'b' }, fetch: net.transport });
+    return net.urls.map((url) => new URL(url).searchParams);
+  };
+  const towns = await asked(['Nuremberg, Germany', 'Erlangen'], ['Kirchheim unter Teck']);
+  assert.deepEqual(towns.slice(0, 3).map((search) => [search.get('what'), search.get('where'), search.get('distance')]), [['Data Analyst', 'nürnberg', '20'], ['Data Analyst', 'erlangen', '20'], ['Data Analyst', 'Kirchheim unter Teck', '20']]);
+  assert.ok(towns.length <= 8 && towns.some((search) => search.get('what') === 'Datenanalyst'));
+  for (const other of ['Germany', 'Remote', 'Bayern']) assert.ok((await asked(['Berlin'], [other])).every((search) => !search.has('where')), other);
 });
 
 test('one failed source or company never stops the others', async () => {

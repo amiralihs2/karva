@@ -11,7 +11,7 @@ const jobSchema: z.ZodType<Job> = z.object({
   id: z.uuid(), key: z.string(), source: z.string(), sourceId: z.string(), url: z.union([webUrl, z.literal('')]), title: z.string(), company: z.string(), location: z.string(), remote: z.boolean(),
   description: z.string(), postedAt: z.string().optional(), foundAt: z.string(), lastSeenAt: z.string(), companyId: z.string().optional(),
   alsoOn: z.array(z.object({ source: z.string(), url: webUrl })), trackIds: z.array(z.string()), relevance: z.number(),
-  match: matchOutputSchema.omit({ jobId: true }).extend({ score: z.number(), verdict: z.enum(['apply', 'maybe', 'skip']), profileKey: z.string(), model: z.string(), at: z.string() }).optional(),
+  match: matchOutputSchema.omit({ jobId: true }).extend({ score: z.number(), verdict: z.enum(['apply', 'maybe', 'skip']), profileKey: z.string(), model: z.string(), at: z.string(), dropped: z.number().optional() }).optional(),
   matchError: z.string().optional(), stage: z.enum(stages), notes: z.string(), nextAction: z.string(), nextActionAt: z.string().optional(), appliedAt: z.string().optional(),
   history: z.array(z.object({ at: z.string(), message: z.string() })),
 });
@@ -25,6 +25,7 @@ const draftSchema: z.ZodType<Draft> = z.object({
   letter: letter.extend({ paragraphs: z.array(letter.shape.paragraphs.element).min(1) }), missing: z.array(z.string()),
   issues: z.array(z.object({ where: z.string(), quote: z.string(), problem: z.string(), by: z.enum(['code', 'checker']) })),
   uncheckedByAi: z.boolean().optional(), approvedAt: z.string().optional(), submittedAt: z.string().optional(),
+  sender: z.object({ name: z.string(), contact: z.array(z.string()) }).optional(),
 });
 const companySchema: z.ZodType<Company> = z.object({
   id: z.uuid(), name: z.string(), provider: z.enum(boardProviders), slug: z.string().regex(slugPattern), origin: z.enum(['starter', 'scout', 'user']),
@@ -37,10 +38,10 @@ const leadSchema: z.ZodType<Lead> = z.object({
 const runSchema: z.ZodType<SearchRun> = z.object({
   id: z.string(), status: z.enum(['running', 'completed', 'failed', 'cancelled']), trigger: z.enum(['user', 'schedule']), step: z.enum(['collect', 'filter', 'scout', 'match', 'write']),
   startedAt: z.string(), finishedAt: z.string().optional(), sources: z.array(z.object({ source: z.string(), status: z.enum(['ok', 'failed']), fetched: z.number(), kept: z.number(), error: z.string().optional() })),
-  found: z.number(), added: z.number(), matched: z.number(), drafted: z.number(), leads: z.number(), notes: z.array(z.string()), error: z.string().optional(),
+  found: z.number(), added: z.number(), matched: z.number(), drafted: z.number(), leads: z.number(), notes: z.array(z.string()), error: z.string().optional(), aiStopped: z.string().optional(),
 });
 const storedPrompts = z.object({ custom: z.array(promptInputSchema.extend({ id: z.uuid() })), defaults: z.partialRecord(z.enum(promptKinds), z.string()) });
-const usageSchema = z.object({ day: z.string(), matches: z.number(), drafts: z.number(), scouted: z.boolean() });
+const usageSchema = z.object({ day: z.string(), matches: z.number(), drafts: z.number(), scouted: z.boolean(), scoutFailed: z.boolean().optional() });
 export type Usage = z.infer<typeof usageSchema>;
 
 const tables = ['jobs', 'drafts', 'companies', 'leads'] as const;

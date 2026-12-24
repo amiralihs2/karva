@@ -6,7 +6,7 @@ import { FactReview } from '../components/FactReview.tsx';
 import { focusSoon, Notice, PageIntro } from '../components/Primitives.tsx';
 import { TrackBadge } from '../components/TrackBadge.tsx';
 import { HomeJobs, homeJobs } from '../components/HomeJobs.tsx';
-import { counted } from '../jobs.ts';
+import { counted, newLeads } from '../jobs.ts';
 import type { JobsController } from '../useJobs.ts';
 import type { WorkspaceController } from '../useWorkspace.ts';
 
@@ -67,7 +67,7 @@ function nextStep(workspace: Workspace, running: boolean, snapshot?: JobsSnapsho
   if (draftTracks) return `${draftTracks} search ${draftTracks === 1 ? 'track' : 'tracks'} waiting for your approval.`;
   if (tracksReady && snapshot?.run) {
     const { best, due, leads } = homeJobs(snapshot);
-    const news = [best.length ? counted(best.length, 'new match', 'new matches') : '', due.length ? `${counted(due.length, 'next step')} due` : '', leads.length ? counted(leads.length, 'new lead') : ''].filter(Boolean);
+    const news = [best.length ? counted(best.length, 'new match', 'new matches') : '', due.length ? `${counted(due.length, 'next step')} due` : '', leads.length ? newLeads(leads.length) : ''].filter(Boolean);
     return news.length ? `${news.join(', ')}.` : 'Nothing new right now.';
   }
   return tracksReady ? 'Your profile and search tracks are ready.' : 'Your profile is ready. Add a search track next.';

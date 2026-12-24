@@ -37,10 +37,11 @@ export function requireCompletedStream(body: ReadableStream<Uint8Array>) {
     if (!line.startsWith('data:')) return;
     const data = line.slice(5).trim();
     if (!data || data === '[DONE]') return;
-    const event = JSON.parse(data) as { type?: string; response?: { error?: { code?: string } } };
+    const event = JSON.parse(data) as { type?: string; code?: string; error?: { code?: string }; response?: { error?: { code?: string } } };
     if (event.type === 'response.completed') completed = true;
     if (event.type === 'response.failed' || event.type === 'response.incomplete' || event.type === 'error') {
-      const code = event.response?.error?.code;
+      // Plan limits arrive here as well; the code in brackets is how the callers recognise them.
+      const code = event.response?.error?.code ?? event.error?.code ?? event.code;
       const safeCode = code && /^[a-z0-9_]{1,100}$/i.test(code) ? ` (${code})` : '';
       throw new Error(`ChatGPT did not complete the response${safeCode}. No other billing was used.`);
     }

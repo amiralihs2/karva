@@ -33,7 +33,7 @@ const pastedSchema = z.object({
   title: z.string().trim().min(1).max(200), company: z.string().trim().min(1).max(120), location: z.string().trim().max(200),
   url: z.string().trim().max(2000).refine(value => !value || (webAddress.test(value) && URL.canParse(value))), description: z.string().trim().min(80).max(30_000),
 });
-const jobPatchSchema = z.object({ stage: z.enum(stages), notes: z.string().trim().max(5000), nextAction: z.string().trim().max(300), nextActionAt: z.string().refine(value => !value || isDate(value)) }).partial();
+const jobPatchSchema = z.object({ stage: z.enum(stages), notes: z.string().trim().max(5000), nextAction: z.string().trim().max(300), nextActionAt: z.string().refine(value => !value || isDate(value)), appliedAt: z.string().refine(isDate) }).partial();
 const settingsPatchSchema = settingsSchema.partial().extend({ sources: settingsSchema.shape.sources.partial().optional() });
 const draftRequestSchema = z.object({ cvPromptId: z.string().max(60), letterPromptId: z.string().max(60), language: z.enum(languages) }).partial();
 
@@ -50,13 +50,21 @@ async function bounded<T>(signal: AbortSignal, limit: number, work: (signal: Abo
 function skipInvalid(save: () => void) {
   try { save(); return true; } catch (error) { if (error instanceof z.ZodError) return false; throw error; }
 }
-const statusOf = (error: unknown) => (error instanceof Error ? error.message : '').match(/HTTP (\d{3})/)?.[1];
-const limitReached = (error: unknown) => statusOf(error) === '429' || /\((?:rate|usage)_limit\w*\)/.test(error instanceof Error ? error.message : '');
-const aiProblem = (error: unknown) => error instanceof AppError ? error.message : safeAiError(limitReached(error) ? new Error('HTTP 429') : error);
+/** The AI library wraps the real reason, so the whole chain is read. The text is only searched, never shown: it can contain request data. */
+function reasons(error: unknown) {
+  const messages: string[] = [];
+  for (let next = error; next instanceof Error && messages.length < 6; next = next.cause) messages.push(next.message);
+  return messages.join('\n');
+}
+const statusOf = (error: unknown) => reasons(error).match(/HTTP (\d{3})/)?.[1];
+const limitReached = (error: unknown) => statusOf(error) === '429' || /\(\w*(?:rate_limit|usage_limit|usage_unavailable)\w*\)/.test(reasons(error));
+/** ChatGPT gave no answer because of the plan or the sign-in, so nothing of the daily limits was used. */
+const turnedAway = (error: unknown) => limitReached(error) || ['401', '403'].includes(statusOf(error) ?? '');
+const aiProblem = (error: unknown) => { if (error instanceof AppError) return error.message; const status = limitReached(error) ? '429' : statusOf(error); return safeAiError(status ? new Error(`HTTP ${status}`) : error); };
 
 /** File names must survive every system; the readable name travels beside a plain one. */
 export function attachment(parts: string[]) {
-  const name = `${parts.map(part => part.normalize('NFC').replace(/[\p{Cc}\p{Cf}\\/:*?"<>|]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 80)).filter(Boolean).join(' - ')}.docx`;
+  const name = `${parts.map(part => [...part.normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Cs}\\/:*?"<>|]+/gu, ' ').replace(/\s+/g, ' ').trim()].slice(0, 80).join('')).filter(Boolean).join(' - ')}.docx`;
   const german: Record<string, string> = { ä: 'ae', ö: 'oe', ü: 'ue', Ä: 'Ae', Ö: 'Oe', Ü: 'Ue', ß: 'ss' };
   const ascii = name.replace(/[äöüÄÖÜß]/g, letter => german[letter]).normalize('NFKD').replace(/[^\x20-\x7e]|[%;]/g, '').replace(/^[\s.-]+/, '').replace(/\s+/g, ' ');
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, letter => `%${letter.charCodeAt(0).toString(16).toUpperCase()}`)}`;
@@ -74,10 +82,13 @@ export function senderDetails(facts: Fact[]) {
 
 type Ai = { ask: Ask; model: string };
 type Scope = { profile: Profile; facts: Fact[]; key: string; tracks: SearchTrack[] };
+type Attempt = <T>(work: () => Promise<T>) => Promise<{ value: T } | { error: unknown }>;
+/** The AI part of one search: it ends when ChatGPT stops answering, and follows a profile or track the user changes meanwhile. */
+type AiPart = { run: SearchRun; ai: Ai; settings: JobSettings; signal: AbortSignal; attempt: Attempt; stopped: () => boolean; note: (text: string) => void; scope: () => Scope | undefined };
 type ActiveRun = { state: SearchRun; controller: AbortController; done: Promise<void> };
 export type JobServiceOptions = { ask?: (model: string) => Ask; fetch?: typeof fetch; now?: () => Date; adzuna?: { appId: string; appKey: string } };
 
-/** Finds, compares and prepares jobs. One search runs at a time; work the user asks for on a single job runs beside it, one after another. */
+/** Finds, checks and prepares jobs. One search runs at a time; work the user asks for on a single job runs beside it, one after another. */
 export class JobService {
   readonly store: JobStore;
   /** True while an update is being installed: nothing new may start then. */
@@ -91,6 +102,8 @@ export class JobService {
   private startedAt?: number;
   /** Jobs whose documents failed in an automatic search; tried again only on request or after a restart. */
   private readonly unwritable = new Set<string>();
+  /** Scheduled searches in a row that reached no source, for example right after the computer woke up. */
+  private offline = 0;
   constructor(private readonly workspace: WorkspaceService, private readonly options: JobServiceOptions = {}) {
     this.store = new JobStore(workspace.database.db);
     this.addStarters();
@@ -112,7 +125,7 @@ export class JobService {
   private facts() { return this.workspace.database.accepted()?.facts.filter(fact => fact.status === 'accepted') ?? []; }
   private scope(): Scope | string {
     const profile = this.workspace.database.accepted();
-    if (!profile) return 'Accept your profile first. Karva compares jobs only with facts you checked.';
+    if (!profile) return 'Accept your profile first. Karva checks jobs only against facts you confirmed.';
     const tracks = this.workspace.database.draft()?.tracks.filter(track => track.enabled && track.approved) ?? [];
     if (!tracks.length) return 'Approve at least one search track first, so Karva knows which jobs to look for.';
     const facts = this.facts();
@@ -137,7 +150,8 @@ export class JobService {
   }
   private nextSearch() {
     const last = this.store.lastRun();
-    return Math.max(last ? Date.parse(last.startedAt) + hour : 0, (this.startedAt ?? 0) + 20_000);
+    const wait = last?.trigger === 'schedule' && unreachable(last) ? ([2, 2, 5, 15][this.offline] ?? 60) * minute : hour;
+    return Math.max(last ? Date.parse(last.startedAt) + wait : 0, (this.startedAt ?? 0) + 20_000);
   }
   /** Starts a scheduled search when one is due and nothing else is going on. */
   async tick() {
@@ -186,6 +200,7 @@ export class JobService {
         if (state.status === 'failed') state.error = error instanceof AppError ? error.message : 'The search stopped because of a problem. What was found so far is saved. Try again later.';
       } finally {
         state.finishedAt = this.stamp(); this.active = undefined;
+        this.offline = unreachable(state) ? this.offline + Number(trigger === 'schedule') : 0;
         try { this.store.saveRun(state); } catch { /* The next start marks the unfinished search as stopped. */ }
       }
     })();
@@ -193,36 +208,44 @@ export class JobService {
   }
   cancelSearch() { this.active?.controller.abort(); }
 
-  private async search(run: SearchRun, scope: Scope, ai: Ai | undefined, signal: AbortSignal) {
+  private async search(run: SearchRun, start: Scope, ai: Ai | undefined, signal: AbortSignal) {
     const settings = this.store.settings();
     const step = (name: PipelineStep) => { signal.throwIfAborted(); run.step = name; this.store.saveRun(run); };
     const note = (text: string) => { if (!run.notes.includes(text)) run.notes.push(text); this.store.saveRun(run); };
-    const postings = await this.collect(run, scope, settings, signal);
+    const postings = await this.collect(run, start, settings, signal);
     step('filter');
-    await this.keep(run, postings, scope, settings, signal);
-    if (!ai) { note('ChatGPT is not connected, so Karva did not compare the jobs with your profile. Connect it in Settings.'); return; }
+    const now = this.scope();
+    await this.keep(run, postings, typeof now === 'string' ? start : now, settings, signal);
+    if (!ai) { note('ChatGPT is not connected, so Karva did not check the jobs against your profile. Connect it in Settings.'); return; }
 
     let stopped = false;
     /** One request to ChatGPT. A failure never fails the search; a reached limit or refused sign-in ends its AI part. */
-    const attempt = async <T>(work: () => Promise<T>): Promise<{ value: T } | { error: unknown }> => {
+    const attempt: Attempt = async work => {
       try { return { value: await work() }; }
       catch (error) {
         signal.throwIfAborted();
-        stopped = limitReached(error) || ['401', '403'].includes(statusOf(error) ?? '');
-        note(aiProblem(error));
+        const problem = `${aiProblem(error)}${limitReached(error) && this.store.settings().automatic ? ' Karva continues in the next search.' : ''}`;
+        if (turnedAway(error)) { stopped = true; run.aiStopped = problem; }
+        note(problem);
         return { error };
       }
     };
-    const today = () => this.store.usage(berlinDay(this.now()));
-    if (!today().scouted && (settings.scoutDaily || run.trigger === 'user')) {
+    const scope = () => { const current = this.scope(); if (typeof current !== 'string') return current; note(current); return undefined; };
+    const part: AiPart = { run, ai, settings, signal, attempt, stopped: () => stopped, note, scope };
+    const usage = this.store.usage(berlinDay(this.now())), ready = scope();
+    if (ready && settings.scoutDaily && (!usage.scouted || usage.scoutFailed && run.trigger === 'user')) {
       step('scout');
-      this.store.saveUsage({ ...today(), scouted: true });
-      const result = await attempt(() => runScout(ai.ask, { facts: scope.facts, tracks: scope.tracks, companies: this.store.companies.all(), leads: this.store.leads.all(), signal, fetch: this.options.fetch, now: this.now() }));
-      if ('value' in result) run.leads = this.addLeads(result.value);
-      else if (limitReached(result.error)) this.store.saveUsage({ ...today(), scouted: false });
+      const mark = (scouted: boolean, scoutFailed?: boolean) => this.store.saveUsage({ ...this.store.usage(berlinDay(this.now())), scouted, scoutFailed });
+      mark(true);
+      try {
+        const result = await attempt(() => runScout(ai.ask, { facts: ready.facts, tracks: ready.tracks, companies: this.store.companies.all(), leads: this.store.leads.all(), signal, fetch: this.options.fetch, now: this.now() }));
+        if ('value' in result) run.leads = this.addLeads(result.value);
+        // Without an answer nothing was used. Another failure is tried again only when the user asks, not every hour.
+        else mark(!stopped, !stopped);
+      } catch (error) { mark(false); throw error; }
     }
-    if (!stopped) { step('match'); await this.matchBatch(run, scope, ai, settings, signal, attempt, () => stopped, note); }
-    if (!stopped) { step('write'); await this.writeBest(run, scope, ai, settings, signal, attempt, () => stopped); }
+    if (!stopped) { step('match'); await this.matchBatch(part); }
+    if (!stopped) { step('write'); await this.writeBest(part); }
   }
 
   private async collect(run: SearchRun, { tracks }: Scope, settings: JobSettings, signal: AbortSignal) {
@@ -247,19 +270,31 @@ export class JobService {
 
   /** Stores new relevant postings; a posting already known keeps everything the user did with it. */
   private async keep(run: SearchRun, postings: Posting[], { tracks }: Scope, settings: JobSettings, signal: AbortSignal) {
-    const now = this.now(), at = now.toISOString();
+    const now = this.now(), at = now.toISOString(), maxAgeDays = settings.maxAgeDays;
+    let count = 0, old = 0;
+    // Thousands of postings take a while; the interface must stay responsive.
+    const pause = async () => { if (++count % 50 === 0) { await breathe(); signal.throwIfAborted(); } };
+    // Age only hides new postings: a stored one that got older still belongs to its track.
+    const fits = (posting: Posting) => relevance({ ...posting, postedAt: undefined }, tracks, { maxAgeDays, now });
+    // Tracks may have changed since a job was stored, so jobs nobody touched are sorted again.
+    const sorted = new Map<string, ReturnType<typeof relevance>>();
+    for (const job of this.store.jobs()) if (job.stage === 'new' && !addedByHand(job)) { await pause(); sorted.set(job.id, relevance(job, tracks, { maxAgeDays, now }) ?? fits(job)); }
     const checked: { posting: Posting; key: string; fit: ReturnType<typeof relevance> }[] = [];
-    for (const [index, posting] of postings.entries()) {
-      // Thousands of postings take a while; the interface must stay responsive.
-      if (index % 50 === 49) { await breathe(); signal.throwIfAborted(); }
+    for (const posting of postings) {
+      await pause();
       if (!webAddress.test(posting.url)) continue;
-      checked.push({ posting, key: jobKey(posting), fit: relevance(posting, tracks, { maxAgeDays: settings.maxAgeDays, now }) });
+      const fit = relevance(posting, tracks, { maxAgeDays, now });
+      if (!fit && !posting.companyId && Date.parse(posting.postedAt ?? '') < now.getTime() - maxAgeDays * 24 * hour && fits(posting)) old++;
+      checked.push({ posting, key: jobKey(posting), fit });
     }
+    const online = new Set(checked.map(({ posting }) => `${posting.source}|${posting.sourceId}`));
     this.store.transaction(() => {
+      for (const [id, fit] of sorted) { const job = this.store.job(id); if (job?.stage === 'new') this.store.saveJob({ ...job, trackIds: fit?.trackIds ?? [], relevance: fit?.score ?? 0 }); }
       for (const { posting, key, fit } of checked) {
         const known = this.store.findJob({ key, source: posting.source, sourceId: posting.sourceId });
         if (fit) { const report = run.sources.find(item => item.source === posting.source); if (report) report.kept++; }
-        if (known) { skipInvalid(() => this.store.saveJob(this.seenAgain(known, posting, fit, at))); continue; }
+        const gone = !!known && !online.has(`${known.source}|${known.sourceId}`);
+        if (known && !(fit && anotherOpening(known, posting, gone))) { skipInvalid(() => this.store.saveJob(this.seenAgain(known, posting, fit, at, gone))); continue; }
         if (!fit) continue;
         if (skipInvalid(() => this.store.saveJob({
           id: randomUUID(), key, source: posting.source, sourceId: posting.sourceId, url: posting.url, title: posting.title, company: posting.company, location: posting.location, remote: posting.remote,
@@ -268,15 +303,19 @@ export class JobService {
         }))) run.added++;
       }
       this.store.prune(now);
+      if (old) run.notes.push(`Karva skipped ${old} ${old === 1 ? 'job that fits' : 'jobs that fit'} your tracks, because ${old === 1 ? 'it is' : 'they are'} older than ${maxAgeDays} ${maxAgeDays === 1 ? 'day' : 'days'}.`);
       this.store.saveRun(run);
     });
   }
-  private seenAgain(job: Job, posting: Posting, fit: ReturnType<typeof relevance>, at: string): Job {
+  private seenAgain(job: Job, posting: Posting, fit: ReturnType<typeof relevance>, at: string, gone: boolean): Job {
     const seen: Job = { ...job, lastSeenAt: at, ...(fit ? { relevance: fit.score, trackIds: fit.trackIds } : {}) };
-    if (posting.source !== job.source) return posting.url === job.url || job.alsoOn.some(other => other.source === posting.source || other.url === posting.url) ? seen : { ...seen, alsoOn: [...job.alsoOn, { source: posting.source, url: posting.url }] };
-    if (posting.sourceId !== job.sourceId) return seen;
-    // Once a posting was compared or the user works with it, its text stays as it was then.
-    return job.match || job.stage !== 'new' ? { ...seen, url: posting.url } : { ...seen, url: posting.url, description: posting.description, postedAt: posting.postedAt ?? job.postedAt };
+    const also = (): Job => posting.url === job.url || job.alsoOn.some(other => other.url === posting.url) ? seen : { ...seen, alsoOn: [...job.alsoOn, { source: posting.source, url: posting.url }].slice(-10) };
+    if (posting.source !== job.source) return job.alsoOn.some(other => other.source === posting.source) ? seen : also();
+    // Once a posting was checked or the user works with it, its text stays as it was then.
+    const untouched = !job.match && job.stage === 'new' && !this.store.drafts(job.id).length;
+    // The same job under a new number: an untouched one moves there, any other keeps its text and gains the new address.
+    if (posting.sourceId !== job.sourceId && !(gone && untouched)) return also();
+    return { ...seen, sourceId: posting.sourceId, url: posting.url, ...(untouched ? { description: posting.description, postedAt: posting.postedAt ?? job.postedAt } : {}) };
   }
   private addLeads(leads: Lead[]) {
     const known = new Set(this.store.leads.all().map(lead => lead.url));
@@ -298,44 +337,56 @@ export class JobService {
     for (const id of ids) {
       const match = matches.get(id);
       if (match && skipInvalid(() => this.change(id, () => ({ match, matchError: undefined })))) saved++;
-      else this.change(id, () => ({ matchError: 'ChatGPT did not return a usable comparison for this job. Try again.' }));
+      else this.change(id, () => ({ matchError: 'ChatGPT did not return a usable check for this job. Try again.' }));
     }
     return saved;
   }
 
-  private async matchBatch(run: SearchRun, scope: Scope, ai: Ai, settings: JobSettings, signal: AbortSignal, attempt: <T>(work: () => Promise<T>) => Promise<{ value: T } | { error: unknown }>, stopped: () => boolean, note: (text: string) => void) {
+  /** New jobs of a paused or removed track wait; jobs the user keeps or pasted always count. */
+  private wanted(job: Job, scope: Scope) { return job.stage === 'saved' || job.stage === 'preparing' || (job.stage === 'new' && (addedByHand(job) || job.trackIds.some(id => scope.tracks.some(track => track.id === id)))); }
+  /** A company's own page lists only open jobs, so there the last reading decides. Anything else not shown for a week is probably filled. */
+  private online(job: Job) {
+    const company = job.companyId ? this.store.companies.get(job.companyId) : undefined;
+    if (company?.enabled && this.store.settings().sources.companies && company.checkedAt && !company.error) return job.lastSeenAt >= company.checkedAt;
+    return job.lastSeenAt >= new Date(this.now().getTime() - 7 * 24 * hour).toISOString();
+  }
+  private async matchBatch({ run, ai, settings, signal, attempt, stopped, note, scope: current }: AiPart) {
     const tried = new Set<string>();
-    // A posting no source has shown for a week is probably filled; it is not worth plan usage.
-    const online = new Date(this.now().getTime() - 7 * 24 * hour).toISOString();
-    const waiting = () => this.store.jobs().filter(job => (job.stage === 'saved' || job.stage === 'preparing' || (job.stage === 'new' && job.lastSeenAt >= online))
+    const waiting = (scope: Scope) => this.store.jobs().filter(job => this.wanted(job, scope) && (job.stage !== 'new' || this.online(job))
       && job.match?.profileKey !== scope.key && !tried.has(job.id) && !this.working.has(job.id))
       // Failed ones go last, so one unreadable posting cannot use up every day's limit.
       .sort((a, b) => Number(!!a.matchError) - Number(!!b.matchError) || Number(b.stage !== 'new') - Number(a.stage !== 'new') || b.relevance - a.relevance || (b.postedAt ?? '').localeCompare(a.postedAt ?? ''));
-    let failures = 0;
-    while (this.left('matches') > 0 && failures < 2 && !stopped()) {
+    let failures = 0, scope = current();
+    while (scope && this.left('matches') > 0 && failures < 2 && !stopped()) {
       signal.throwIfAborted();
-      const group = waiting().slice(0, Math.min(4, this.left('matches')));
+      const { facts, tracks, key } = scope, group = waiting(scope).slice(0, Math.min(4, this.left('matches')));
       if (!group.length) break;
       const ids = group.map(job => job.id);
       for (const id of ids) { tried.add(id); this.working.set(id, 'matching'); }
       this.spend('matches', ids.length);
       try {
-        const result = await attempt(() => matchJobs(ai.ask, { facts: scope.facts, jobs: group, tracks: scope.tracks, model: ai.model, signal, now: this.now() }));
+        const result = await attempt(() => matchJobs(ai.ask, { facts, jobs: group, tracks, model: ai.model, signal, now: this.now() }));
         signal.throwIfAborted();
-        if ('value' in result) { run.matched += this.saveMatches(ids, result.value); this.store.saveRun(run); }
-        else if (stopped()) this.spend('matches', -ids.length);
+        scope = current();
+        if ('value' in result) {
+          const saved = this.saveMatches(ids, result.value);
+          // The user accepted another profile meanwhile, so these jobs are checked again with it.
+          if (scope && scope.key !== key) for (const id of ids) tried.delete(id); else run.matched += saved;
+          this.store.saveRun(run);
+        } else if (stopped()) this.spend('matches', -ids.length);
         else { failures++; for (const id of ids) this.change(id, () => ({ matchError: aiProblem(result.error) })); }
       } finally { for (const id of ids) this.working.delete(id); }
     }
-    const rest = waiting().length;
-    if (rest && !stopped() && failures < 2) note(settings.matchesPerDay ? `Today’s limit of ${settings.matchesPerDay} comparisons is used. ${rest} more ${rest === 1 ? 'job is' : 'jobs are'} waiting for tomorrow.` : 'Comparing jobs with your profile is switched off in Settings.');
+    const rest = scope ? waiting(scope).length : 0;
+    if (rest && !stopped() && failures < 2) note(settings.matchesPerDay ? `Today’s limit of ${settings.matchesPerDay} checks is used. ${rest} more ${rest === 1 ? 'job is' : 'jobs are'} waiting for tomorrow.` : 'Job checks are switched off in Settings.');
   }
 
-  private async writeBest(run: SearchRun, scope: Scope, ai: Ai, settings: JobSettings, signal: AbortSignal, attempt: <T>(work: () => Promise<T>) => Promise<{ value: T } | { error: unknown }>, stopped: () => boolean) {
+  private async writeBest({ run, ai, settings, signal, attempt, stopped, scope: current }: AiPart) {
     while (settings.draftsPerDay && this.left('drafts') > 0 && !stopped()) {
       signal.throwIfAborted();
-      const drafts = this.store.currentDrafts();
-      const job = this.store.jobs().filter(job => job.stage === 'new' && job.match?.verdict === 'apply' && job.match.profileKey === scope.key && !drafts.has(job.id) && !this.working.has(job.id) && !this.unwritable.has(job.id))
+      const scope = current(), drafts = this.store.currentDrafts();
+      if (!scope) return;
+      const job = this.store.jobs().filter(job => job.stage === 'new' && this.wanted(job, scope) && job.match?.verdict === 'apply' && job.match.profileKey === scope.key && !drafts.has(job.id) && !this.working.has(job.id) && !this.unwritable.has(job.id))
         .sort((a, b) => b.match!.score - a.match!.score || b.relevance - a.relevance)[0];
       if (!job) return;
       this.working.set(job.id, 'writing');
@@ -377,15 +428,20 @@ export class JobService {
     if (this.working.has(id)) throw new AppError(409, 'Karva is already working on this job.');
     prepare();
     this.working.set(id, kind); this.pending++;
+    const limit = kind === 'matching' ? 'matches' : 'drafts', closed = this.closing.signal;
     this.tasks = this.tasks.then(async () => {
-      try { this.closing.signal.throwIfAborted(); await work(ai, this.closing.signal); }
-      catch (error) { if (!this.closing.signal.aborted) failed(aiProblem(error)); }
+      let spent = 0;
+      try { closed.throwIfAborted(); this.spend(limit, spent = 1); await work(ai, closed); }
+      catch (error) {
+        if (closed.aborted || turnedAway(error)) this.spend(limit, -spent);
+        if (closed.aborted) this.change(id, () => ({}), `${kind === 'matching' ? 'The check' : 'Writing'} stopped because Karva was closed. Start it again.`);
+        else failed(aiProblem(error));
+      }
     }).catch(() => {}).finally(() => { this.working.delete(id); this.pending--; });
   }
   requestMatch(id: string) {
     return this.enqueue(id, 'matching', () => {}, async (ai, signal) => {
       const tracks = this.workspace.database.draft()?.tracks.filter(track => track.enabled && track.approved) ?? [];
-      this.spend('matches', 1);
       this.saveMatches([id], await matchJobs(ai.ask, { facts: this.facts(), jobs: [this.requireJob(id)], tracks, model: ai.model, signal, now: this.now() }));
     }, message => { this.change(id, () => ({ matchError: message })); });
   }
@@ -394,7 +450,6 @@ export class JobService {
     if (choice.cvPromptId) this.prompt('cv', choice.cvPromptId);
     if (choice.letterPromptId) this.prompt('letter', choice.letterPromptId);
     return this.enqueue(id, 'writing', () => { if (['new', 'saved'].includes(this.requireJob(id).stage)) this.moveTo(id, 'preparing'); }, async (ai, signal) => {
-      this.spend('drafts', 1);
       await this.write(ai, this.requireJob(id), choice, signal);
       this.unwritable.delete(id);
       this.change(id, () => ({}), 'Karva wrote a CV and cover letter for you to check.');
@@ -405,17 +460,20 @@ export class JobService {
     if (job.stage === stage) return this.change(id, () => changes)!;
     // Moving back from a later step keeps the day of the application; applying again after more work gets a new one.
     const applied = stage === 'applied' && (!job.appliedAt || !['interview', 'offer', 'rejected', 'withdrawn'].includes(job.stage));
+    // Straight back after a wrong click is a correction, not a second application.
+    const moved = job.history.findLast(entry => entry.message.startsWith('Moved to ')), corrected = job.appliedAt && moved && this.now().getTime() - Date.parse(moved.at) < 10 * minute;
     return this.store.transaction(() => {
       if (applied) {
         const sent = this.store.drafts(id).find(draft => draft.approvedAt);
         if (sent && !sent.submittedAt) this.store.saveDraft({ ...sent, submittedAt: this.stamp() });
       }
-      return this.change(id, () => ({ ...changes, stage, ...(applied ? { appliedAt: this.stamp() } : {}) }), `Moved to ${stageNames[stage]}.`)!;
+      return this.change(id, () => ({ ...(applied && !corrected ? { appliedAt: this.stamp() } : {}), ...changes, stage }), `Moved to ${stageNames[stage]}.`)!;
     });
   }
   updateJob(id: string, input: unknown): Job {
     const { stage, nextActionAt, ...text } = jobPatchSchema.parse(input);
     const job = this.requireJob(id);
+    if (text.appliedAt && text.appliedAt > berlinDay(this.now())) throw new AppError(400, 'The application date cannot be in the future.');
     const changes: Partial<Job> = { ...Object.fromEntries(Object.entries(text).filter(([, value]) => value !== undefined)), ...(nextActionAt !== undefined ? { nextActionAt: nextActionAt || undefined } : {}) };
     return this.moveTo(id, stage ?? job.stage, changes);
   }
@@ -427,9 +485,11 @@ export class JobService {
     const key = jobKey(pasted), at = this.stamp();
     const known = this.store.findJob({ key, source, sourceId: '' });
     if (known) {
+      const plain = (text: string) => text.replace(/\s+/g, ' ').trim(), replaced = plain(known.description) !== plain(pasted.description);
+      if (replaced && this.working.has(known.id)) throw new AppError(409, 'Karva is working on this job right now. Add the text again in a moment.');
       if (pasted.url && pasted.url !== known.url && !known.alsoOn.some(other => other.url === pasted.url)) this.change(known.id, job => ({ alsoOn: [...job.alsoOn, { source, url: pasted.url }] }));
-      // The pasted text is usually the complete one, but it must not change what a comparison or draft was based on.
-      if (!known.match && !this.store.drafts(known.id).length) this.change(known.id, () => ({ description: pasted.description }));
+      // The pasted text is usually the complete one. The old check quotes the old text, so it goes too; drafts keep their own content.
+      if (replaced) this.change(known.id, () => ({ description: pasted.description, match: undefined, matchError: undefined }), 'You replaced the job text.');
       return ['new', 'dismissed'].includes(known.stage) ? this.moveTo(known.id, 'saved') : this.requireJob(known.id);
     }
     const scope = this.scope(), id = randomUUID();
@@ -446,7 +506,14 @@ export class JobService {
     if (draft.revision !== revision || this.store.drafts(draft.jobId)[0].id !== id) throw new AppError(409, 'These documents changed in the meantime. Reload before saving.');
     return draft;
   }
-  draft(id: string) { return this.requireDraft(id); }
+  /** The user changed the facts after this version was written. What was sent stays as it was. */
+  private isStale(draft: Draft) { return !draft.submittedAt && draft.profileKey !== profileKey(this.facts()); }
+  /** Checks an unapproved version again when the facts changed, so a fact taken back also shows up here. */
+  private refreshed(draft: Draft): Draft {
+    const job = this.store.job(draft.jobId);
+    return job && !draft.approvedAt && this.isStale(draft) ? { ...draft, issues: recheck(draft, draft, this.facts(), job) } : draft;
+  }
+  draft(id: string) { return this.refreshed(this.requireDraft(id)); }
   async updateDraft(id: string, input: unknown): Promise<Draft> {
     const patch = draftPatchSchema.parse(input);
     const original = this.workspace.database.original(this.currentDraft(id, patch.revision).documentId);
@@ -466,24 +533,26 @@ export class JobService {
     const cvEdits = [...edits.values()].sort((a, b) => a.paragraph - b.paragraph);
     const old = draft.letter.paragraphs, sameCount = old.length === patch.letter.paragraphs.length;
     const letter: Draft['letter'] = { ...patch.letter, paragraphs: patch.letter.paragraphs.map((text, index) => old.find(paragraph => paragraph.text.trim() === text) ?? { text, factIds: sameCount ? old[index].factIds : [], postingQuote: sameCount ? old[index].postingQuote : '' }) };
-    const issues = [...checkDraft({ cvEdits, letter, facts: this.facts(), job: this.requireJob(draft.jobId), userEdited: true }), ...keptFindings(draft.issues, cvEdits, letter)];
-    const at = this.stamp(), { approvedAt, submittedAt: _, ...content } = draft;
+    const facts = this.facts(), issues = recheck(draft, { cvEdits, letter }, facts, this.requireJob(draft.jobId));
+    const at = this.stamp(), { approvedAt, submittedAt: _, sender: __, ...content } = draft;
     // An approved version stays exactly as it was approved; editing it starts a new one.
-    return this.store.saveDraft({ ...content, ...(approvedAt ? { id: randomUUID(), revision: 0, createdAt: at } : { revision: draft.revision + 1 }), updatedAt: at, cvEdits, letter, issues });
+    return this.store.saveDraft({ ...content, ...(approvedAt ? { id: randomUUID(), revision: 0, createdAt: at } : { revision: draft.revision + 1 }), updatedAt: at, profileKey: profileKey(facts), cvEdits, letter, issues });
   }
   approveDraft(id: string, input: unknown): Draft {
-    const draft = this.currentDraft(id, z.object({ revision: z.number().int().nonnegative() }).parse(input).revision);
+    const { revision, confirm } = z.object({ revision: z.number().int().nonnegative(), confirm: z.boolean().optional() }).parse(input), draft = this.currentDraft(id, revision);
     if (draft.approvedAt) return draft;
-    const approved = this.store.saveDraft({ ...draft, approvedAt: this.stamp() });
+    if (this.isStale(draft) && !confirm) throw new AppError(409, 'Your profile changed after these documents were written. Read them again, then confirm that you want to approve them.');
+    const facts = this.facts();
+    const approved = this.store.saveDraft({ ...this.refreshed(draft), profileKey: profileKey(facts), sender: senderDetails(facts), approvedAt: this.stamp() });
     this.change(draft.jobId, () => ({}), 'You approved the CV and cover letter.');
     return approved;
   }
   async download(id: string, kind: PromptKind): Promise<{ file: Buffer; disposition: string }> {
     const draft = this.requireDraft(id);
     if (!draft.approvedAt) throw new AppError(409, 'Check and approve these documents before downloading them.');
-    const job = this.requireJob(draft.jobId), { name, contact } = senderDetails(this.facts());
+    const job = this.requireJob(draft.jobId), { name, contact } = draft.sender ?? senderDetails(this.facts());
     const disposition = attachment([name, job.company, kind === 'cv' ? 'CV' : draft.language === 'German' ? 'Anschreiben' : 'Cover letter']);
-    // Dated on approval, so the same version always gives the same letter.
+    // Sender and date are from the approval, so the same version always gives the same letter.
     if (kind === 'letter') return { disposition, file: letterDocx({ letter: draft.letter, language: draft.language, name, contact, company: job.company, date: new Date(draft.approvedAt) }) };
     const original = this.workspace.database.original(draft.documentId);
     if (!original) throw new AppError(404, 'The CV file of this version is missing.');
@@ -534,14 +603,14 @@ export class JobService {
   }
   private prompt(kind: PromptKind, id?: string) {
     const prompt = this.prompts().find(item => item.kind === kind && (id ? item.id === id : item.isDefault));
-    if (!prompt) throw new AppError(400, 'This writing style no longer exists. Choose another one.');
+    if (!prompt) throw new AppError(400, 'This writing prompt no longer exists. Choose another one.');
     return prompt;
   }
-  private requirePrompt(id: string) { const prompt = this.prompts().find(item => item.id === id); if (!prompt) throw new AppError(404, 'This writing style no longer exists.'); return prompt; }
-  private ownPrompt(id: string) { const prompt = this.requirePrompt(id); if (prompt.builtin) throw new AppError(400, 'Karva’s own writing styles cannot be changed. Make a copy and edit that.'); return prompt; }
+  private requirePrompt(id: string) { const prompt = this.prompts().find(item => item.id === id); if (!prompt) throw new AppError(404, 'This writing prompt no longer exists.'); return prompt; }
+  private ownPrompt(id: string) { const prompt = this.requirePrompt(id); if (prompt.builtin) throw new AppError(400, 'Karva’s own writing prompts cannot be changed. Make a copy and edit that.'); return prompt; }
   addPrompt(input: unknown): WritingPrompt {
     const prompt = { ...promptInputSchema.parse(input), id: randomUUID() }, { custom, defaults } = this.store.prompts();
-    if (custom.length >= 30) throw new AppError(400, 'You have 30 writing styles. Delete one before adding another.');
+    if (custom.length >= 30) throw new AppError(400, 'You have 30 writing prompts. Delete one before adding another.');
     this.store.savePrompts([...custom, prompt], defaults);
     return this.requirePrompt(prompt.id);
   }
@@ -582,25 +651,61 @@ export class JobService {
     };
   }
   detail(id: string): JobDetail {
-    const job = this.requireJob(id), facts = this.facts(), versions = this.store.drafts(id);
+    const job = this.requireJob(id), facts = this.facts(), versions = this.store.drafts(id), current = versions[0];
     return {
-      job, stale: !!job.match && job.match.profileKey !== profileKey(facts), draft: versions[0],
+      job, stale: !!job.match && job.match.profileKey !== profileKey(facts), ...(current ? { draft: this.refreshed(current), draftStale: this.isStale(current) } : {}),
       draftVersions: versions.map(draft => ({ id: draft.id, createdAt: draft.createdAt, approved: !!draft.approvedAt, submitted: !!draft.submittedAt, prompts: `${draft.prompts.cv.name} · ${draft.prompts.letter.name}` })),
       facts: Object.fromEntries(facts.map(fact => [fact.id, { label: fact.label, value: fact.value }])),
     };
   }
 }
 
-/** The checker does not read user edits, so its findings stay only while the words they are about are still there. */
-export function keptFindings(issues: DraftIssue[], cvEdits: CvEdit[], letter: Draft['letter']): DraftIssue[] {
+type Texts = Pick<Draft, 'cvEdits' | 'letter'>;
+/** Where a text is now, when nobody changed it: removing a paragraph moves the ones after it. */
+function samePlace(where: string, before: Texts, after: Texts): string | undefined {
+  const [area, place] = where.split(':');
+  if (area === 'cv') {
+    const [old, now] = [before, after].map(texts => texts.cvEdits.find(edit => edit.paragraph === Number(place)));
+    return old && now && old.action === now.action && old.text === now.text ? where : undefined;
+  }
+  if (place === 'subject' || place === 'greeting' || place === 'closing') return before.letter[place] === after.letter[place] ? where : undefined;
+  const text = before.letter.paragraphs[Number(place)]?.text;
+  if (text === undefined) return undefined;
+  const index = after.letter.paragraphs[Number(place)]?.text === text ? Number(place) : after.letter.paragraphs.findIndex(paragraph => paragraph.text === text);
+  return index < 0 ? undefined : `letter:${index}`;
+}
+/** The checker does not read user edits. Its findings stay with every text the user left alone, and elsewhere while the words they are about are still there. */
+export function keptFindings(issues: DraftIssue[], cvEdits: CvEdit[], letter: Draft['letter'], before?: Texts): DraftIssue[] {
   const has = (text: string | undefined, quote: string) => !!quote.trim() && !!text?.includes(quote);
   return issues.flatMap(issue => {
     if (issue.by !== 'checker') return [];
+    const same = before && samePlace(issue.where, before, { cvEdits, letter });
+    if (same) return [{ ...issue, where: same }];
     const [area, place] = issue.where.split(':');
     if (area === 'cv') return has(cvEdits.find(edit => edit.paragraph === Number(place))?.text, issue.quote) ? [issue] : [];
     if (place === 'subject' || place === 'greeting' || place === 'closing') return has(letter[place], issue.quote) ? [issue] : [];
-    // Removing a paragraph moves the ones after it.
     const index = has(letter.paragraphs[Number(place)]?.text, issue.quote) ? Number(place) : letter.paragraphs.findIndex(paragraph => has(paragraph.text, issue.quote));
     return index < 0 ? [] : [{ ...issue, where: `letter:${index}` }];
   });
+}
+/** Checks the texts by code against the facts of today. The user vouches for words they typed, so only untouched texts still need a link to a fact. */
+function recheck(before: Pick<Draft, 'cvEdits' | 'letter' | 'issues'>, after: Texts, facts: Fact[], job: Job): DraftIssue[] {
+  const id = (issue: DraftIssue) => JSON.stringify([issue.where, issue.quote, issue.problem]), ids = new Set(facts.map(fact => fact.id));
+  const check = (userEdited: boolean) => checkDraft({ cvEdits: after.cvEdits, letter: after.letter, facts, job, userEdited }), always = new Set(check(true).map(id));
+  const earlier = new Set(before.issues.flatMap(issue => { const where = samePlace(issue.where, before, after); return where ? [id({ ...issue, where })] : []; }));
+  // Texts that stand on a fact the user has since taken back.
+  const unproven = new Set([...before.cvEdits.map(edit => [`cv:${edit.paragraph}`, edit.factIds] as const), ...before.letter.paragraphs.map((paragraph, index) => [`letter:${index}`, paragraph.factIds] as const)]
+    .flatMap(([where, factIds]) => factIds.some(factId => !ids.has(factId)) ? samePlace(where, before, after) ?? [] : []));
+  return [...check(false).filter(issue => always.has(id(issue)) || earlier.has(id(issue)) || unproven.has(issue.where)), ...keptFindings(before.issues, after.cvEdits, after.letter, before)];
+}
+
+const addedByHand = (job: Job) => job.sourceId === job.id;
+/** No source answered at all, which is usually this computer's own connection. */
+const unreachable = (run: SearchRun) => run.status === 'failed' && run.sources.length > 0 && run.sources.every(source => source.status === 'failed');
+/** The same employer, title and city can still be a second opening: sites also list one job under several numbers, so the text or the time decides. */
+function anotherOpening(job: Job, posting: Posting, gone: boolean) {
+  if (posting.source !== job.source || posting.sourceId === job.sourceId) return false;
+  if (gone) return ['dismissed', 'rejected', 'withdrawn'].includes(job.stage) && Date.parse(posting.postedAt ?? '') > Date.parse(job.postedAt ?? job.foundAt);
+  const [left, right] = [job, posting].map(item => new Set(item.description.toLowerCase().match(/[\p{L}\p{N}]+/gu)));
+  return [...left].filter(word => right.has(word)).length < 0.5 * Math.min(left.size, right.size);
 }

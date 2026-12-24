@@ -1,6 +1,6 @@
 # Karva
 
-Karva is a local, agentic job-search workspace for Germany. It covers ChatGPT connection, DOCX CV import, AI profile analysis with source evidence, editable search tracks, job discovery, comparison of jobs with your profile, tailored CV and cover-letter drafts, and application tracking. Karva never sends an application: you do that. See [PLAN.md](PLAN.md) for agreed scope.
+Karva is a local, agentic job-search workspace for Germany. It covers ChatGPT connection, DOCX CV import, AI profile analysis with source evidence, editable search tracks, job discovery, checking jobs against your profile, tailored CV and cover-letter drafts, and application tracking. Karva never sends an application: you do that. See [PLAN.md](PLAN.md) for agreed scope.
 
 Requires Node.js 24+. Local job-source probes do not require ChatGPT credentials. The AI probe requires signing in through this application's own flow; it never imports another application's credentials.
 
@@ -30,16 +30,16 @@ Profile analysis is a bounded AI SDK structured-output step using the proven SIW
 A search needs an accepted profile and at least one approved search track. It runs these steps, one search at a time, and can be cancelled:
 
 1. **Collect** postings from Arbeitnow, Himalayas, Adzuna (with your own keys) and the public job feeds of the companies you follow (Greenhouse, Lever, Ashby, Personio, SmartRecruiters, Recruitee).
-2. **Filter** by track, place and age, without AI. The same job from several sources is stored once. Your stage, notes and next step are never overwritten.
-3. **Scout** with ChatGPT web search for further companies and hiring posts, at most once per day (Berlin time). Results are suggestions to follow or dismiss.
-4. **Match** the most relevant postings with your accepted facts, up to the daily limit. Every requirement keeps its quote from the posting; the score is calculated by code.
+2. **Filter** by track, place and age, without AI. The age limit counts for job sites; a company’s own page lists only open jobs, so those stay as long as the page shows them. The same job from several sources is stored once. Your stage, notes and next step are never overwritten. A job that is posted again after you closed it appears as a new one.
+3. **Scout** for more companies and posts with ChatGPT web search, at most once per day (Berlin time), unless you switch it off in Settings. The search uses your search tracks, field of study, skills and languages. Results are suggestions to follow or dismiss.
+4. **Check** the most relevant postings of your active tracks against your accepted facts, up to the daily limit. Every requirement keeps its quote from the posting; the score is calculated by code.
 5. **Write** a CV version and a cover letter for the best new matches, up to the daily limit, or for any job on request. A second request checks the text against your facts.
 
-Without ChatGPT, steps 1 and 2 still run. When your plan's limit is reached, the AI steps stop and continue in a later search. With “automatic” switched on, Karva searches every hour while it is open and catches up once after the computer slept. An automatic search stops by itself for an update, a CV import, an analysis or signing out; a search you started has to finish or be cancelled first.
+Without ChatGPT, steps 1 and 2 still run. When your plan's limit is reached, the AI steps stop, use nothing of the daily limits and continue in a later search. With “automatic” switched on, Karva searches every hour while it is open and catches up once after the computer slept; without a network it tries again after 2, 5 and 15 minutes. A profile you accept during a search is used from the next step on. An automatic search stops by itself for an update, a CV import, an analysis or signing out; a search you started has to finish or be cancelled first.
 
-Drafts must be approved before they can be downloaded as DOCX. An approved version never changes: editing it starts a new version. Moving a job to Applied marks the approved version as submitted.
+Drafts must be approved before they can be downloaded as DOCX. An approved version never changes, including the name and contact lines of the letter: editing it starts a new version. When your profile changed after a version was written, Karva checks its text again and asks you to confirm before you approve it. Your edits keep the warnings about every text you did not change. Moving a job to Applied marks the approved version as submitted.
 
-LinkedIn and Bundesagentur für Arbeit are never read automatically. Open their search links yourself and paste a posting that interests you. Karva does not open the address you paste.
+LinkedIn and Bundesagentur für Arbeit are never read automatically. Open their search links yourself and paste a posting that interests you. Text you paste for a job Karva already knows replaces the old text, and the job is checked again. Karva does not open the address you paste.
 
 Adzuna is optional. Set `JOB_AGENT_ADZUNA_APP_ID` and `JOB_AGENT_ADZUNA_APP_KEY` in the environment that starts Karva; the keys are not stored by Karva.
 
@@ -79,7 +79,7 @@ Phase 0 stores this app's own credentials under ignored `.data/` with owner-only
 
 `workspace.sqlite` stores imported originals, extracted CV text, drafts, immutable accepted versions, analysis activity, jobs, companies, suggestions and document versions. New or dismissed postings without notes or documents are deleted when no source has shown them for 60 days. The server binds only to `127.0.0.1`, checks its exact host, requires a per-launch HttpOnly/SameSite session cookie, and checks the origin of writes. OAuth credentials are never returned to the browser. Keep `.data/` private, and stop the app before making a simple file-copy backup of the database and its SQLite companion files. Backup/restore tooling is not implemented yet.
 
-Concurrent token refresh is serialized. A leftover `credentials.lock` after a crash requires verifying that the owning process has stopped before removing it. No refresh is retried blindly after an ambiguous network result.
+Concurrent token refresh is serialized, and quitting waits for a running one (at most 30 seconds). Karva removes a `credentials.lock` whose process has stopped. No refresh is retried blindly after an ambiguous network result.
 
 ## Remaining gates
 

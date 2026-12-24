@@ -45,6 +45,8 @@ export type Match = {
   score: number; verdict: 'apply' | 'maybe' | 'skip';
   summary: string; requirements: Requirement[]; blockers: MatchOutput['blockers']; postingLanguage: MatchOutput['postingLanguage'];
   profileKey: string; model: string; at: string;
+  /** Requirements dropped because their quote is not in the posting; many of them make the result uncertain. */
+  dropped?: number;
 };
 
 export type JobEvent = { at: string; message: string };
@@ -96,6 +98,8 @@ export type Draft = {
   cvEdits: CvEdit[]; letter: WriterOutput['letter']; missing: string[]; issues: DraftIssue[];
   /** The checker did not finish, so only the code checks ran. */
   uncheckedByAi?: boolean; approvedAt?: string; submittedAt?: string;
+  /** Name and contact lines copied at approval, so an approved letter never changes. */
+  sender?: { name: string; contact: string[] };
 };
 export const draftPatchSchema = z.object({
   revision: z.number().int().nonnegative(),
@@ -131,6 +135,8 @@ export type SearchRun = {
   startedAt: string; finishedAt?: string; sources: SourceReport[]; found: number; added: number; matched: number; drafted: number; leads: number;
   /** Plain sentences for the user: what was skipped or could not run, and why. */
   notes: string[]; error?: string;
+  /** Why ChatGPT stopped before all work was done; shown openly, not only in the notes. */
+  aiStopped?: string;
 };
 export type JobsSnapshot = {
   jobs: JobSummary[]; run?: SearchRun; settings: JobSettings; companies: Company[]; leads: Lead[]; prompts: WritingPrompt[];
@@ -141,7 +147,9 @@ export type JobsSnapshot = {
   blocked?: string; nextSearchAt?: string;
 };
 export type JobDetail = {
-  job: Job; stale: boolean; draft?: Draft; draftVersions: { id: string; createdAt: string; approved: boolean; submitted: boolean; prompts: string }[];
+  job: Job; stale: boolean; draft?: Draft;
+  /** The accepted profile changed since this draft was written; its issues are rechecked against the current facts. */
+  draftStale?: boolean; draftVersions: { id: string; createdAt: string; approved: boolean; submitted: boolean; prompts: string }[];
   /** Accepted facts by id, so requirements can show their proof. */
   facts: Record<string, { label: string; value: string }>;
 };

@@ -131,6 +131,8 @@ export async function completeAuthorization(url: URL, attempt: AuthorizationAtte
 export class CredentialStore {
   private pending: Promise<Credentials> | undefined;
   constructor(private dir = dataDir(), private transport: typeof fetch = fetch) {}
+  /** Resolves when no token refresh is running: stopping halfway would lose the new token. It ends by itself after 30 seconds. */
+  async settled() { await this.pending?.catch(() => {}); }
   async current(forceRefresh = false): Promise<Credentials> {
     const credentials = await loadCredentials(this.dir);
     if (!credentials) throw new Error('ChatGPT is not connected. Run npm run connect.');

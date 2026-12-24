@@ -8,7 +8,7 @@ import type { Draft, Language } from './types.ts';
 type ZipEntry = { name: Buffer; method: 0 | 8; crc: number; size: number; data: Buffer; date: number; time: number; attributes: number };
 type XmlNode = { name: string; start: number; openEnd: number; closeStart: number; end: number; parent?: XmlNode; children: XmlNode[] };
 type Style = { basedOn?: string; heading: boolean; bullet: boolean; bold: boolean };
-export type CvParagraph = { index: number; text: string; editable: boolean };
+export type CvParagraph = { index: number; text: string; editable: boolean; /** Personal details, so it is not sent to ChatGPT. */ private?: boolean };
 export type DocxEdit = { paragraph: number; action: 'rewrite' | 'remove'; text: string };
 
 const unreadable = () => new AppError(400, 'Karva cannot edit this DOCX. Open it in Word, save it again and import it once more.');
@@ -145,19 +145,85 @@ function readStyles(xml?: string) {
   };
 }
 
-const email = /[\w.+-]+@[\w-]+\.[\w.-]+/, link = /\b(?:https?:\/\/|www\.)\S+|\b(?:linkedin|github|gitlab|xing|kaggle)\.(?:com|io|de)\b\S*/i;
-const phone = /(?:\+|\b00)\d[\d\s()\/.-]{6,}\d|\b0\d{2,4}[\s\/-]?\d{3,}(?:[\s-]?\d{2,})*\b/;
-const address = /(?:^|[,|·•\t]\s*)(?:D-)?\d{5}\s+\p{Lu}\p{L}+|\p{Lu}\p{Ll}+(?:straße|strasse|str\.|gasse|allee|weg|platz)\s*\d+|\b(?:Straße|Strasse|Allee|Weg|Ring|Street|Avenue|Road)\s+\d+\b|\b\d+\s+\p{Lu}\p{L}+\s+(?:Street|Avenue|Road)\b/u;
-const personal = /^\W*(?:tel(?:efon|ephone)?|phone|mobil(?:e|telefon)?|handy|e-?mail|address|adresse|anschrift|wohnort|date of birth|birth ?(?:date|place)|born|geboren|geburts(?:datum|ort)|nationality|staatsangehörigkeit|marital status|familienstand)\b/i;
-/** Contact and personal lines: never edited, never sent to the writer. */
-export const isContact = (text: string) => email.test(text) || link.test(text) || phone.test(text) || address.test(text) || personal.test(text);
+// ---- Contact and personal data ----
 
-const typedBullet = /^[•·▪●◦○■□➢➤✓*–—-]\s*(?=\S)/;
-const range = /(?:(?:\d{1,2}|\p{L}{3,9}\.?)[.\/ ]\s?)?(?:19|20)\d{2}\s*(?:[–—-]|to|bis)\s*(?:(?:\d{1,2}|\p{L}{3,9}\.?)[.\/ ]\s?)?(?:(?:19|20)\d{2}|present|today|now|current|ongoing|heute|jetzt|laufend)|\b(?:since|seit)\s+(?:(?:\d{1,2}|\p{L}{3,9}\.?)[.\/ ]\s?)?(?:19|20)\d{2}/iu;
+const email = /[\p{L}\p{N}_.+-]+(?:@|\s?[([]at[)\]]\s?)[\p{L}\p{N}_-]+\.[\p{L}\p{N}_.-]*[\p{L}\p{N}]/giu;
+const link = /\b(?:https?:\/\/|www\.)[^\s,;()]+|\b(?:[\w-]+\.)*(?:linkedin|github|gitlab|xing|kaggle)\.(?:com|io|de)\b[^\s,;()]*/gi;
+const month = '(?:0?[1-9]|1[0-2])', year = '(?:19|20)\\d{2}';
+/** Dates look like phone numbers once their dots and dashes are gone, so they are hidden before the search. */
+const dates = new RegExp(`(?<!\\d[\\s-]?)(?:\\d{1,2}[./-]\\s?){1,2}${year}(?!\\d)|(?<!\\d[\\s-]?)\\d{1,2}\\.\\d{1,2}\\.\\d{2}(?!\\d)|(?<!\\d[\\s-]?)${month}/\\d{2}(?!\\d)|(?<!\\d[\\s-]?)0?${month} ${year}(?![\\s-]?\\d)`, 'g');
+const phoneLabel = '(?:tel(?:efon|ephone)?|phone|mobil(?:e|telefon)?|handy|fax)(?:\\s?-?(?:number|nummer|nr|no))?';
+const phone = new RegExp(`\\b${phoneLabel}\\b[\\s.:]*[+(\\d][\\d \\t\\u00a0()/.–-]{4,}\\d|(?<![\\p{L}\\p{N}][.,/-]?)[(]?(?:\\+\\s?|0{1,2})[1-9][\\d \\t\\u00a0()/.–-]{4,}\\d`, 'giu');
+const street = /(?:(?:\p{Lu}[\p{L}.-]*\s){0,3}(?:Straße|Strasse|Str\.|Gasse|Allee|Weg|Ring|Damm|Ufer|Street|Avenue|Road)|(?<!\p{L})\p{Lu}[\p{L}-]*(?:straße|strasse|str\.|str|gasse|allee|weg|platz|damm|ufer|chaussee))\s*\d{1,4}(?:\s?[-–/]\s?\d{1,4})?(?:\s?[a-z])?(?![\p{L}\p{N}])|\b\d{1,5}\s+\p{Lu}\p{L}+\s+(?:Street|Avenue|Road)\b/u;
+const town = /(?:D-)?\d{5}\s+\p{Lu}[\p{L}-]+/u;
+/** "Am Markt 5" has no street word, so it must fill its part of the line or stand before a postcode. */
+const place = /(?<=^|[,;|·•\t\n]\s*|[Ww]ohnhaft (?:in )?)(?:Am|An der|An den|Auf der|Auf dem|Im|In der|In den|Zum|Zur|Unter den)\s(?!(?:Jahr|Semester|Team|Projekt|Klasse|Quartal|Monat|Bereich|Standort|Modul|Kapitel|Platz)\b)(?:\p{Lu}[\p{L}-]+\s){1,2}\d{1,3}\s?[a-z]?(?=\s*(?:$|[,;|·•\t\n]|\d{5}))|\p{Lu}[\p{L}-]+(?:\s\p{Lu}[\p{L}-]+){0,3}\s\d{1,4}\s?[a-z]?(?=,?\s+(?:D-)?\d{5}\s+\p{Lu})/u;
+const home = new RegExp(`(?:${street.source}|${place.source})(?:\\s*[,·|]?\\s*${town.source})?`, 'gu');
+const day = '(?:\\d{1,2}\\.\\s?(?:\\d{1,2}\\.|\\p{L}{3,9})\\s?\\d{2,4}|\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4}|\\d{4}-\\d{2}-\\d{2}|\\d{1,2}(?:st|nd|rd|th)?\\s\\p{L}{3,9}\\s\\d{4}|\\p{L}{3,9}\\s\\d{1,2},?\\s\\d{4}|(?:19|20)\\d{2})';
+const birth = new RegExp(`(?<!\\p{L})(?:born|geb\\.|geboren|date of birth|birth ?da(?:te|y)|dob|geburtsdatum|geburtstag)[\\s:]*(?:on |am )?${day}(?:\\s(?:in|at)\\s\\p{Lu}[\\p{L}-]+)?|(?<=^|[,;|·•\\t\\n]\\s*)\\*\\s*\\d{1,2}\\.\\s?\\d{1,2}\\.\\s?\\d{2,4}(?!\\s*[–-])(?:\\s(?:in\\s)?\\p{Lu}[\\p{L}-]+)?`, 'giu');
+const nation = /(?<!\p{L})(?:\p{Ll}+ische?[rnms]?|\p{Lu}\p{Ll}+ische?[rnms]?)\s(?:Staatsbürger\p{L}*|Staatsangehörig\p{L}*)|\b\p{Lu}\p{Ll}+\s(?:citizen(?:ship)?|nationality)\b(?!\s+\p{Ll}{4,})|(?:[Nn]ationality|[Cc]itizenship|Staatsangehörigkeit|Staatsbürgerschaft)\s*:\s*\p{L}+/gu;
+
+function contactSpans(text: string) {
+  const masked = text.replace(dates, found => 'x'.repeat(found.length));
+  const phones = [...masked.matchAll(phone)].filter(({ 0: found }) => (found.match(/\d/g)?.length ?? 0) >= (/^\(?(?:\+|00)/.test(found) ? 9 : /^\(?0/.test(found) ? 7 : 5));
+  return [...phones, ...[email, link, home, birth, nation].flatMap(pattern => [...text.matchAll(pattern)])].map(({ index, 0: found }) => [index, index + found.length] as const).sort((left, right) => left[0] - right[0]);
+}
+/** Takes e-mail, phone, links, street addresses, birth date and nationality out and keeps the rest of the sentence. A postcode with a city may be an employer's, so it stays. */
+export function redactContact(text: string) {
+  let output = '', position = 0;
+  for (const [start, end] of contactSpans(text)) { if (start >= position) output += `${text.slice(position, start)}[removed]`; position = Math.max(position, end); }
+  return output + text.slice(position);
+}
+
+const segment = '(?:^|[,;|·•\\t\\n])\\s*', close = '\\s*(?:$|[.,;|·•\\t\\n])';
+const personal = [
+  // "Mobile app" and "Address data" are work; a label counts only alone, before a colon or before a number.
+  new RegExp(`^\\W*(?:${phoneLabel}|e-?mail)(?:-?adresse)?[\\s.:]*(?:$|[+(\\d])`, 'i'), /^\W*(?:address|adresse|anschrift|wohnort|residence)\s*(?:$|[:\t|])/i,
+  new RegExp(`${segment}(?:date of birth|dob|birth ?(?:date|day|place)|place of birth|geburts(?:datum|tag|ort|name)|nationality|citizenship|marital status|familienstand|gender|geschlecht|religion|konfession)(?:$|[\\s:,;|])`, 'i'),
+  /(?:^|[\s,;|·•(])geb\.\s*(?:am\s*)?\d|\b(?:born|geboren)\s*(?:(?:on|in|am)\s+[\p{Lu}\d]|:)/u, /Staats(?:angehörig|bürger)/i,
+  new RegExp(`${segment}(?:verheiratet|ledig|geschieden|verwitwet|unmarried|married|divorced|(?:keine|ein|zwei|drei|vier|no|one|two|three|four|\\d) (?:kind(?:er)?|child(?:ren)?))${close}`, 'i'), /^\W*single\W*$/i,
+];
+const isPersonal = (text: string) => personal.some(pattern => pattern.test(text));
+/** Contact and personal lines: never edited by the writer, never sent as they are. */
+export const isContact = (text: string) => contactSpans(text).length > 0 || new RegExp(`(?:^|[,|·•\\t]\\s*)${town.source}`, 'u').test(text) || isPersonal(text);
+/** Work permits matter for a job and stay; every other identity fact except the name is private. */
+export const permitLabel = /permit|visa\b|visum|aufenthalt|arbeitserlaubnis|authori[sz]ation|blue card|blaue karte|right to work/i;
+/** What ChatGPT may see of a fixed CV line; empty when the line is only about the person. */
+export function shareableLine(text: string) {
+  if (isPersonal(text)) return '';
+  const rest = redactContact(text);
+  return rest === text && !isContact(text) || rest.replaceAll('[removed]', '').split(/\s+/).filter(word => /\p{L}{2}/u.test(word)).length >= 4 ? rest : '';
+}
+
+// ---- Which lines may change ----
+
+// Older Word files store a Symbol bullet as a private-use character. A typed number needs its dot, so "2 projects" is safe.
+const typedBullet = /^(?:[•·▪●◦○■□➢➤►‣▶➔→✓✔☑*–—\uf000-\uf0ff-]\s*|»\s+|\d{1,2}[.)]\t\s*)(?=\S)/;
+const monthNames = ['jan', 'feb', 'm[aä]r', 'apr', 'ma[iy]', 'jun', 'jul', 'aug', 'sep', 'o[ck]t', 'nov', 'de[cz]'], untilNow = 'present|today|now|current|ongoing|heute|jetzt|laufend';
+const point = '(?:(?:\\d{1,2}\\.\\s?)?(\\d{1,2}|\\p{L}{3,9})[./ ]{1,2})?((?:19|20)\\d{2})|(0?[1-9]|1[0-2])/(\\d{2})(?![\\d./])', dash = '\\s*(?:[–—-]|to|bis)\\s*';
+const periodPattern = new RegExp(`(?<![\\p{L}\\d])(?:${point})${dash}(?:(?:${point})(?!\\d)|(${untilNow})(?!\\p{L}))|(?<!\\p{L})(?:since|seit)\\s+(?:${point})`, 'giu');
+export type Period = { text: string; key: string; from: { year: number; month?: number }; to?: { year: number; month?: number } };
+/** "03/2023 – 08/2024", "März 2023 bis August 2024" and "03/23 - 08/24" name the same period. */
+export function periods(text: string): Period[] {
+  return [...text.matchAll(periodPattern)].map(match => {
+    const read = (at: number) => {
+      const month = match[at] ?? match[at + 2], long = match[at + 1], short = match[at + 3];
+      if (!long && !short) return;
+      const number = month && (/^\d/.test(month) ? Number(month) : monthNames.findIndex(name => new RegExp(`^${name}`, 'i').test(month)) + 1);
+      return { year: long ? Number(long) : 2000 + Number(short), ...(number && number <= 12 ? { month: number } : {}) };
+    };
+    const from = read(1) ?? read(10)!, to = read(5), name = (value?: Period['to']) => value ? `${value.month ?? ''}/${value.year}` : 'now';
+    return { text: match[0], key: `${name(from)}-${name(to)}`, from, ...(to ? { to } : {}) };
+  });
+}
 const singleDate = /(?:^|\t)\s*(?:(?:\d{1,2}|\p{L}{3,9}\.?)[.\/ ]\s?)?(?:19|20)\d{2}\s*(?:$|\t)/u;
+const season = /\b(?:Spring|Summer|Autumn|Fall|Winter|Frühjahr|Frühling|Sommer|Herbst|(?:Sommer|Winter)semester)\s+(?:19|20)\d{2}\b/;
 const organisation = /\b(?:GmbH|AG|KG|SE|UG|e\.\s?V|Inc|Ltd|LLC|Universit(?:y|ät)|Institute?|Hochschule|College|School|Schule|Gymnasium|Campus|Klinikum|M\.?\s?Sc|B\.?\s?Sc|M\.?\s?A|B\.?\s?A|Bachelor|Master|Ph\.?D)\b/;
+const role = /(?<!\p{L})(?:Werkstudent(?:in)?|Praktikant(?:in)?|Praktikum|Intern(?:ship)?|Working Student|Student Assistant|(?:Studentische|Wissenschaftliche) Hilfskraft|HiWi|Tutor(?:in)?|Trainee|Analyst(?:in)?|Engineer|Developer|Entwickler(?:in)?|Scientist|Consultant|Assistant|Assistent(?:in)?|M\.?\s?Sc|B\.?\s?Sc|Bachelor|Master)(?!\p{L})/u;
+const grade = /^(?:(?:abschluss|gesamt|end)?note|(?:final |overall )?grade|gpa)\s*:?\s*\(?\d/i;
 const leadPattern = /^[^:\n\t]{1,40}:/;
 
+const range = (text: string) => periods(text).length > 0;
 /** Lines whose wording is a fixed fact or part of the layout: labels, employers, periods. */
 function isFixedLine(text: string, bullet: boolean, bold: boolean) {
   const body = text.replace(typedBullet, '').trim(), words = body.split(/\s+/).filter(word => /[\p{L}\p{N}]/u.test(word)).length;
@@ -165,22 +231,29 @@ function isFixedLine(text: string, bullet: boolean, bold: boolean) {
   if (body.includes('\t')) {
     // A label column ("Tools:<TAB>Python, SQL") may change; "Role<TAB>2023 – 2024" and "Employer<TAB>City" may not.
     const [label, ...rest] = body.split(/\t+/), value = rest.join(' ').trim();
-    if (rest.length !== 1 || range.test(body) || singleDate.test(body) || label.trim().split(/\s+/).length > 4) return true;
+    if (rest.length !== 1 || range(body) || singleDate.test(body) || label.trim().split(/\s+/).length > 4) return true;
     return value.split(/\s+/).length < 4 && value.split(/[,;|]/).length < 3;
   }
-  if (range.test(body) && words <= (bullet ? 8 : 15) && !/[.!]$/.test(body)) return true;
+  const ended = /[.!]$/.test(body), lead = body.match(leadPattern)?.[0];
+  if (grade.test(body) || range(body) && words <= (bullet ? 8 : 15) && !ended) return true;
+  // "Data Analyst Intern — Employer — Berlin": a few short parts, one of them nothing but a role or a degree.
+  const parts = body.split(/\s*[,;|•·]\s*|\s+[–—-]\s+/).filter(Boolean), title = (part: string) => role.test(part) && !/(?<!\p{L})(?!(?:im|in|of|for|der|für|und|and|bei)(?!\p{L}))\p{Ll}/u.test(part);
+  if (!ended && !lead && words <= 15 && parts.length > 1 && parts.length < 6 && (parts.slice(0, 2).some(title) || !bullet && season.test(body))) return true;
   if (bullet) return words < 3 && items < 2;
   if ((bold || body === body.toUpperCase()) && words <= 12) return true;
-  const lead = body.match(leadPattern)?.[0];
   if (lead && lead.split(/\s+/).length <= 4 && body.length > lead.length) return false;
-  if (/[.!]$/.test(body) && words >= 5) return false;
+  if (ended && words >= 5) return false;
   if (organisation.test(body) && words <= 12) return true;
   return words < 8 && items < 3;
 }
 
+const looks = (doc: Xml, run: XmlNode) => source(doc, child(run, 'w:rPr')).replace(/<[^>]*?(?:lang|noProof)\b[^>]*>/g, '').replace(/<\/?[\w.-]*:?rPr\s*\/?>/g, '');
+const privateSection = /^(?:persönliche(?:s| daten| angaben| informationen)|personalien|zur person|kontakt(?:daten)?|personal (?:details|data|information|info)|contact(?: details| information| info)?)\s*:?$/i;
+const otherSection = /^(?:(?:berufs|praktische |arbeits)?erfahrung(?:en)?|berufs\p{L}+|beruflicher werdegang|ausbildung|bildung(?:sweg)?|studium|projekte?|(?:sprach|it-|edv-|fach)?kenntnisse|fähigkeiten|sprachen|profil|interessen|hobbys|ehrenamt|education|(?:work |professional )?experience|employment|projects?|(?:technical )?skills|languages|profile|summary|about me|interests|certificates|zertifikate|publications)\b.{0,30}$/iu;
+
 function load(documentXml: string, stylesXml?: string) {
   const doc = parse(documentXml), style = readStyles(stylesXml);
-  let first = true;
+  let first = true, personalPart = false;
   if (!doc.nodes.some(node => node.name === 'w:body')) throw unreadable();
   return { doc, paragraphs: doc.nodes.filter(node => node.name === 'w:p').map((node, index) => {
     const text = paragraphText(doc, node), properties = child(node, 'w:pPr'), all = inside(node), outer = ancestors(node);
@@ -199,7 +272,13 @@ function load(documentXml: string, stylesXml?: string) {
     // The first line is the name (with or without a job title), also when it is long.
     const title = first && !!text.trim() && !bullet && text.trim().split(/\s+/).length <= 12;
     if (text.trim()) first = false;
-    return { index, node, text, editable: simple && !heading && !title && !!text.trim() && !isContact(text) && !isFixedLine(text.trim(), bullet, bold) };
+    const line = text.trim(), lines = line.split('\n'), words = line.split(/\s+/).length;
+    // A section with personal details ends at the next heading, or at the latest where real content starts.
+    if (privateSection.test(line)) personalPart = true;
+    else if (line && (heading || otherSection.test(line) || range(line) || words > 12 || !isContact(line) && words < 5 && !/[:\d,]/.test(line) && (bold || line.length > 3 && line === line.toUpperCase()))) personalPart = false;
+    // With line breaks inside, one line may be the employer, and mixed formatting could not be put back.
+    const oneLook = lines.length < 2 || new Set(texts.map(run => looks(doc, run))).size < 2;
+    return { index, node, text, private: personalPart, editable: !personalPart && oneLook && simple && !heading && !title && !!line && !isContact(text) && !lines.some(item => item.trim() && isFixedLine(item.trim(), bullet, bold)) };
   }) };
 }
 
@@ -213,7 +292,7 @@ async function open(buffer: Buffer) {
 
 /** Every paragraph of the CV in document order; `index` addresses it in `applyCvEdits`. */
 export async function cvParagraphs(buffer: Buffer): Promise<CvParagraph[]> {
-  return (await open(buffer)).paragraphs.map(({ index, text, editable }) => ({ index, text: text.trim(), editable }));
+  return (await open(buffer)).paragraphs.map(({ index, text, editable, private: hidden }) => ({ index, text: editable ? text.trim().replace(typedBullet, '') : text.trim(), editable, ...(hidden ? { private: true } : {}) }));
 }
 
 const squash = (value: string) => value.replace(/\s+/g, ' ').trim();
@@ -238,7 +317,7 @@ function rewrite(doc: Xml, node: XmlNode, value: string) {
   const parts: { format: string; text: string }[] = [], spans: { format: string; look: string; text: string }[] = [];
   let skip = prefix.length;
   for (const run of node.children.filter(item => item.name === 'w:r')) {
-    const format = source(doc, child(run, 'w:rPr')), look = format.replace(/<[^>]*?(?:lang|noProof)\b[^>]*>/g, '').replace(/<\/?[\w.-]*:?rPr\s*\/?>/g, '');
+    const format = source(doc, child(run, 'w:rPr')), look = looks(doc, run);
     const all = nodeText(doc, run), content = all.slice(skip), last = spans.at(-1);
     if (skip && all) parts.push({ format, text: all.slice(0, skip) });
     skip = Math.max(0, skip - all.length);
