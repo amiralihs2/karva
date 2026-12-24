@@ -224,12 +224,12 @@ export function checkResult({ keywords, from }: Pick<CvCheck, 'keywords' | 'from
   const now = keywords.filter(inCv).length, other = keywords.filter(inOtherLanguage).length, more = now - keywords.filter(keyword => keyword.before).length, tailored = keywords.some(keyword => keyword.after !== undefined);
   return `${now} of ${plural(keywords.length, 'keyword')} ${now === 1 ? 'is' : 'are'} in your CV${tailored ? ` for this job, ${more ? `${Math.abs(more)} ${more > 0 ? 'more' : 'fewer'} than` : 'as many as'} before` : ''}.${other ? ` ${plural(other, 'other')} ${other === 1 ? 'is' : 'are'} there in another language.` : ''}`;
 }
-/** Each keyword stands in one group. A word that only the new text has, and no fact proves, is never listed as a success, and one the CV has in another language is never listed as missing. */
+/** Each keyword stands in one group. A word that only the new text has, and no fact mentions, is never listed as a success, and one the CV has in another language is never listed as missing. */
 export function keywordGroups(keywords: KeywordCheck[]) {
   const sorted = [...keywords].sort((a, b) => Number(a.importance === 'nice') - Number(b.importance === 'nice'));
-  const proven = ({ factIds }: KeywordCheck) => factIds.length > 0, added = (keyword: KeywordCheck) => inCv(keyword) && !keyword.before;
-  const present = sorted.filter(inCv), translated = sorted.filter(inOtherLanguage), missing = sorted.filter(keyword => !inCv(keyword) && !inOtherLanguage(keyword)), unproven = present.filter(keyword => added(keyword) && !proven(keyword));
-  return { unproven, worth: missing.filter(proven), onlyIfTrue: missing.filter(keyword => !proven(keyword)), translated, found: present.filter(keyword => !unproven.includes(keyword)).sort((a, b) => Number(added(b)) - Number(added(a))) };
+  const mentioned = ({ factIds }: KeywordCheck) => factIds.length > 0, added = (keyword: KeywordCheck) => inCv(keyword) && !keyword.before;
+  const present = sorted.filter(inCv), translated = sorted.filter(inOtherLanguage), missing = sorted.filter(keyword => !inCv(keyword) && !inOtherLanguage(keyword)), unproven = present.filter(keyword => added(keyword) && !mentioned(keyword));
+  return { unproven, worth: missing.filter(mentioned), onlyIfTrue: missing.filter(keyword => !mentioned(keyword)), translated, found: present.filter(keyword => !unproven.includes(keyword)).sort((a, b) => Number(added(b)) - Number(added(a))) };
 }
 export const keywordChange = ({ before, after }: KeywordCheck) => after === undefined || after === before ? '' : after ? 'new' : 'removed for this job';
 export function pdfPages({ cvPages, letterPages }: NonNullable<CvCheck['pdf']>) {

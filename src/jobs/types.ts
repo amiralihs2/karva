@@ -196,7 +196,7 @@ export type KeywordCheck = {
   before: boolean; after?: boolean;
   /** The word itself is not in the CV (with the changes, when there is a draft), but its translation is. */
   translated?: boolean;
-  /** Accepted facts that prove it. Without one the user must not add it only to please a program. */
+  /** Accepted facts that mention it; only words are compared, so the user has to check them. Without one the user must not add it only to please a program. */
   factIds: string[];
 };
 /** One thing about the file that can stop a hiring program from reading it. */

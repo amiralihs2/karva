@@ -54,7 +54,7 @@ test('German and English keywords, CVs and facts fit together', () => table([
   ['Deutschkenntnisse', 'Sprachen: Deutsch C1, Englisch C1', german, 'cv proven'], ['Deutschkenntnisse', 'Languages: German C1', german, 'other proven'], ['Deutschkenntnisse', 'Languages: English', [], ''],
   ['Deutsch', 'German (B1)', german, 'other proven'], ['German', 'Deutsch B1', german, 'other proven'], ['Deutsch in Wort und Schrift', 'Deutsch C1', german, 'cv proven'], ['Kenntnisse in Deutsch', 'Deutsch', german, 'cv proven'],
   ['Deutsch- und Englischkenntnisse', 'Deutsch, Englisch', [...german, ['language', 'English', 'C1']], 'cv proven'], ['Deutsch- und Englischkenntnisse', 'Deutsch', german, ''], ['Deutsch und Englisch', 'Deutsch, English', german, 'other'],
-  ['Sehr gute Deutschkenntnisse', 'Deutsch B1', [['language', 'German', 'B1']], ''], ['Deutsch C1', 'Deutsch (C1)', german, 'cv proven'], ['Deutsch C1', 'German C1', german, 'other proven'], ['Deutsch C1', 'Deutsch B1', [['language', 'German', 'B1']], ''], ['Deutsch (B2)', 'Deutsch C1', german, 'proven'], ['Deutsch C1', 'Deutsch', [['language', 'German', 'C1 course until May']], ''],
+  ['Sehr gute Deutschkenntnisse', 'Deutsch B1', [['language', 'German', 'B1']], ''], ['Deutsch C1', 'Deutsch (C1)', german, 'cv proven'], ['Deutsch C1', 'German C1', german, 'other proven'], ['Deutsch C1', 'Deutsch B1', [['language', 'German', 'B1']], ''], ['Deutsch (B2)', 'Deutsch C1', german, 'cv proven'], ['Deutsch C1', 'Deutsch', [['language', 'German', 'C1 course until May']], ''],
   ['Polnischkenntnisse', 'Polnisch', [['language', 'Polnisch', 'B2']], 'cv proven'], ['Python-Kenntnisse', 'Kafka, Python', tools, 'cv proven'], ['Python Kenntnisse', 'Python3', tools, 'cv proven'], ['Python-Erfahrung', 'Java', tools, 'proven'], ['SQL skills', 'SQL', tools, 'cv proven'], ['experience with Python', 'Python', tools, 'cv proven'], ['Grundkenntnisse in Python', 'Python', tools, 'cv proven'], ['Mehrjährige Python-Erfahrung', 'Python', tools, ''],
   ['R-Kenntnisse', 'Python, R', [['skill', 'Tools', 'R']], 'cv proven'], ['Excelkenntnisse', 'MS Excel', [], 'cv'], ['Blender-Kenntnisse', 'Blender', [['skill', 'Tools', 'Blender']], 'cv proven'],
   ['Apache Kafka', 'Kafka, Python', tools, 'cv proven'], ['Kafka', 'Apache Kafka', tools, 'cv proven'], ['Apache Spark', 'Spark', tools, 'cv proven'], ['Apache Spark', 'a spark of joy', [], ''], ['Apache Airflow', 'Airflow', [], 'cv'], ['Airflow', 'airflow simulation of a wing', [], ''], ['Google BigQuery', 'BigQuery', [], 'cv'],
@@ -66,7 +66,7 @@ test('German and English keywords, CVs and facts fit together', () => table([
 ]));
 test('single letters are the languages only where they stand for them', () => {
   for (const [word, text] of [['R', 'Migration from SAP R/3 to S/4HANA'], ['C', 'cooled to 20 °C'], ['C', '20 C'], ['C', 'Objective-C'], ['C', 'USB-C'], ['C', 'C-Level reports'], ['R', 'R-Wert'], ['R', 'Supervisor: Anna R.'], ['R', 'Anna R.\nPython'], ['R', 'Betreut von R. Muster'], ['R', 'F&R'], ['R', 'R & D'], ['C', 'Gruppe C']]) table([[word, text, [['experience', 'Intern', text]], '']]);
-  for (const [word, text] of [['R', 'Python & R'], ['R', 'R & Python'], ['C', 'C & C++'], ['C', 'C & Python'], ['R', 'Python und R.'], ['R', 'Programming in R.'], ['R', 'R/Python'], ['R', 'R-Skripte'], ['C', 'Embedded C']]) table([[word, text, [['experience', 'Intern', text]], 'cv proven']]);
+  for (const [word, text] of [['R', 'Python & R'], ['R', 'R & Python'], ['C', 'C & C++'], ['C', 'C & Python'], ['R', 'Python und R.'], ['R', 'Programming in R.'], ['R', 'R/Python'], ['R', 'R-Skripte'], ['C', 'Embedded C'], ['C', 'Programmed in Embedded C.'], ['R', 'Advanced R.'], ['R', 'Datenanalyse R.']]) table([[word, text, [['experience', 'Intern', text]], 'cv proven']]);
   assert.deepEqual(verifyKeywords([{ word: 'R', importance: 'must' }], job('R & Python')).map(({ word }) => word), ['R']);
   assert.deepEqual(keywordsOf(job('Wissen in R & Python')).keywords.map(({ word }) => word), ['R', 'Python']);
   assert.deepEqual(keywordsOf(job('Alte Systeme (R/3) und R & D')).keywords, []);
@@ -78,11 +78,32 @@ test('an answer proves only what it says yes to', () => {
     ['Docker', 'Would you like to learn Docker?', 'Yes'], ['Docker', 'Möchtest du Docker lernen?', 'Ja'], ['Docker', 'Are you interested in using Docker?', 'Yes'], ['Docker', 'Do you need training to use Docker?', 'Yes'], ['Docker', 'Are you learning Docker?', 'Yes'], ['Docker', 'Do you know what Docker is?', 'Yes'], ['Docker', 'Is Docker new to you?', 'Yes'], ['Docker', 'What would you like to learn?', 'Docker'], ['Docker', 'Which tools do you not know?', 'Docker'],
     ['Kafka', 'Haben Sie noch keine Erfahrung mit Kafka?', 'Ja'], ['Kafka', 'Have you never used Kafka?', 'Yes'], ['Kafka', 'Do you know Kafka?', 'Yes, a little'], ['Kafka', 'Do you know Kafka?', 'Yes, I have heard of it'], ['Kafka', 'The job asks for Kafka. Have you used Spark?', 'Yes'], ['Kafka', 'Do you know Kafka?', 'Kafka is new to me'], ['Git', 'Do you have a GitHub account?', 'Yes.'],
     ['Tableau', 'Do you know Tableau?', 'I am interested in Tableau'], ['Tableau', 'Do you know Tableau?', 'I used Power BI instead of Tableau'], ['Tableau', 'Kennst du Tableau?', 'Nein'], ['Tableau', 'Kennst du Tableau?', 'Ja, davon gehört'], ['Deutsch C1', 'Do you speak German at C1 level?', 'Yes, B1'],
+    ['Kafka', 'Did you list Kafka by mistake as a skill?', 'Yes'], ['Kafka', 'Can you remove Kafka from your skills?', 'Yes'], ['Kafka', 'Have you ever failed using Kafka?', 'Yes'], ['Kafka', 'Do you have friends with Kafka experience?', 'Yes'], ['Power BI', 'Do you know Power BI, Tableau or Qlik?', 'Yes'], ['Deutsch', 'Where did you work?', 'Deutsche Bahn'], ['Deutsch', 'Do you speak to German customers?', 'Yes'],
   ]) assert.equal(proves(word, question, answer), false, `${word}: ${question} ${answer}`);
   for (const [word, question, answer] of [
     ['Docker', 'Have you used Docker?', 'Yes'], ['Docker', 'Have you used Docker?', 'Yes, I have.'], ['Docker', 'Hast du Erfahrung mit Docker?', 'Ja, natürlich!'], ['Docker', 'Haben Sie mit Docker gearbeitet?', 'Ja, seit 2 Jahren'], ['SQL', 'Do you know Python and SQL?', 'Yes'], ['Machine Learning', 'Have you used machine learning?', 'Yes, in my thesis'],
     ['Power BI', 'Do you have experience with Power BI or Tableau?', 'Yes, with Power BI'], ['Deutsch', 'Do you speak German?', 'Yes, B1'], ['Confluence', 'Which tools do you know, for example Jira?', 'Confluence'],
+    ['Python', 'What was your thesis about?', 'I used Python to predict future prices'], ['Docker', 'What did you build?', 'A web shop with Docker for a customer who needed it'], ['Docker', 'How do you deploy?', 'Docker, with little downtime'], ['SQL', 'Kannst du SQL?', 'Ja'], ['SQL', 'Is SQL one of your skills?', 'Yes'],
+    ['Deutsch C1', 'Do you speak German at C1 level?', 'Yes'], ['Deutsch C1', 'How good is your German?', 'C1'], ['Deutsch B1', 'Welches Deutschniveau hast du?', 'B1'], ['CI/CD', 'Have you worked with CI/CD?', 'Yes'],
   ]) assert.equal(proves(word, question, answer), true, `${word}: ${question} ${answer}`);
+});
+test('a language is only the language itself, with its level on the same line', () => {
+  const both = (word: string, category: ProofFact['category'], label: string, value: string, expected: Row[3]) => table([[word, value, [[category, label, value]], expected]]);
+  both('Deutschkenntnisse', 'experience', 'Praktikum', 'Deutsche Bahn', ''); both('Englischkenntnisse', 'education', 'Verein', 'English literature club', ''); both('Deutsch', 'experience', 'Praktikum', 'Deutsche Bank', ''); both('German', 'experience', 'Intern', 'German Aerospace Center', '');
+  both('Deutsch', 'experience', 'Praktikum', 'Berichte auf Deutsch, Englisch', 'cv'); both('Englisch', 'experience', 'Vortrag', 'Vortrag auf Englisch vor 80 Personen', 'cv'); both('Spanisch', 'language', 'Sprachen', 'Deutsch Muttersprache, Spanisch Grundkenntnisse', 'cv proven'); both('German', 'language', 'Languages', 'German market', '');
+  for (const line of ['Deutsch: C1', 'Deutsch – C1', 'Deutsch | C1', 'Deutsch, C1', 'Deutsch (Niveau C1)', 'Deutsch: fließend (C1)', 'C1 Deutsch', 'Englisch B2, Deutsch C1', 'Muttersprache: Deutsch']) for (const word of ['Deutsch C1', 'Deutsch B2', 'Deutschkenntnisse (mind. C1)']) table([[word, line, german, 'cv proven']]);
+  for (const line of ['Deutsch: B1', 'Deutsch, Englisch C1', 'Deutsch (B1/C1)', 'Deutsch: B2, C1 geplant', 'Deutsch B1, C1 Englisch', 'Deutsch']) table([['Deutsch C1', line, [['language', 'Sprachen', line]], '']]);
+  for (const value of ['Niveau C1', 'Fluent (C1)', 'fließend, C1', 'C2']) table([['Deutsch C1', '', [['language', 'German', value]], 'proven']]);
+  table([['Deutsch B2', '', [['language', 'German', 'B2 certificate, preparing C1']], 'proven'], ['Deutsch C1', '', [['language', 'German', 'B2 certificate, preparing C1']], ''], ['Deutsch', '', [['language', 'German', 'None']], ''], ['Deutsch', '', [['language', 'German', 'planned']], ''], ['Deutsch B1', '', [['language', 'German', 'B1, still learning']], 'proven'], ['Deutsch C1', '', [['language', 'German', 'C1 (planned)']], '']]);
+});
+test('a denied or planned part of a list proves nothing, the rest does', () => {
+  const proves = (word: string, category: ProofFact['category'], label: string, value: string) => provenBy([word], [fact('a', category, label, value)]).get(word)!.length > 0;
+  for (const label of ['Goal tracking app', 'Interest rate model', 'Planned maintenance dashboard', 'Interests recommender']) assert.equal(proves('Python', 'experience', label, 'Built with Python'), true, label);
+  for (const label of ['Goals', 'Interests:', 'Meine Ziele', 'Hobbys und Interessen', 'Planned']) assert.equal(proves('Python', 'experience', label, 'Python'), false, label);
+  for (const [word, value] of [['Kafka', 'No. 1 team: built Kafka pipelines'], ['Power Apps', 'No-code tools: Power Apps'], ['Docker', 'Docker, no Kubernetes'], ['Docker', 'Docker (noch kein Kubernetes)'], ['Python', 'Python, Docker (planned)'], ['Machine Learning', 'Python, Machine Learning']]) for (const category of ['skill', 'experience'] as const) assert.equal(proves(word, category, 'Tools', value), true, value);
+  for (const [word, value] of [['Kubernetes', 'Docker, no Kubernetes'], ['Kubernetes', 'Docker (noch kein Kubernetes)'], ['Docker', 'Python, Docker (planned)'], ['Docker', 'Python; planned: Kafka, Docker'], ['Docker', 'Docker: none']]) assert.equal(proves(word, 'skill', 'Tools', value), false, value);
+  // The CV itself is only compared word by word, as a hiring program does it.
+  table([['Kubernetes', 'Docker (noch kein Kubernetes)', [['skill', 'Tools', 'Docker (noch kein Kubernetes)']], 'cv']]);
 });
 test('people and places are no keywords, and one skill is listed once', () => {
   const words = (list: string[], description: string, location = '') => verifyKeywords(list.map(word => ({ word, importance: 'must' as const })), { ...job(description), location }).map(({ word }) => word);
@@ -90,6 +111,11 @@ test('people and places are no keywords, and one skill is listed once', () => {
   assert.deepEqual(words(['Frau Meier', 'Lena Meier', 'Lena Meier (HR)', 'Meier', 'Berlin', 'Musterstadt', 'Max Winter', 'Dr. Sommer', 'Sommer', 'Python', 'Blender', 'Produktdesign'], posting, 'Musterstadt (Nord), Deutschland'), ['Python', 'Blender', 'Produktdesign']);
   assert.deepEqual(words(['Deutsch', 'Deutschkenntnisse', 'Apache Kafka', 'Kafka', 'Python-Kenntnisse', 'Python'], 'Deutschkenntnisse, Deutsch, Apache Kafka, Python-Kenntnisse'), ['Deutsch', 'Apache Kafka', 'Python-Kenntnisse']);
   assert.deepEqual(words(['Python-Kenntnisse', 'Contact Center', 'MS Office'], 'Python. Contact Center Software. MS Office'), ['Python', 'Contact Center', 'MS Office']);
+  assert.deepEqual(words(['Blender', 'Unity'], 'Experience with Contact Management Systems, Blender and Unity'), ['Blender', 'Unity']);
+  assert.deepEqual(words(['Max Winter', 'Blender', 'Figma', 'Deutschkenntnisse'], 'Fragen? Kontakt: Max Winter. Du bringst mit: Blender, Figma, Deutschkenntnisse'), ['Blender', 'Figma', 'Deutschkenntnisse']);
+  assert.deepEqual(words(['Epidemiologie', 'Radiologie'], 'Medical Contact Lens Research, Epidemiologie, Radiologie'), ['Epidemiologie', 'Radiologie']);
+  assert.deepEqual(words(['Max Winter', 'Lena Sommer', 'Blender'], 'Ansprechpartner/in (m/w/d): Max Winter, Blender\nContact: Dr. Lena Sommer'), ['Blender']);
+  assert.deepEqual(words(['Max Winter', 'Deutsch B2'], 'Fragen an Herrn Dr. Max Winter. Deutsch: B2'), ['Deutsch B2']);
 });
 test('a translation counts for the CV as it is with the changes', () => {
   const run = (text: string) => { const { word: _, importance: __, factIds: ___, ...rest } = cvCheck({ job: job('Datenanalyse', ['Datenanalyse']), paragraphs: cv('Python, data analysis'), structure, facts: [], edits: [{ paragraph: 0, action: 'rewrite', text }] }).keywords[0]; return rest; };
@@ -120,7 +146,7 @@ test('the file itself is checked for what programs cannot read', async () => {
 });
 test('hostile files and texts are read in linear time', async () => {
   const start = performance.now();
-  for (const text of ['a'.repeat(200_000), 'R '.repeat(100_000), 'a.'.repeat(100_000), 'M. '.repeat(60_000), 'good, '.repeat(40_000), 'Kontakt Frau '.repeat(15_000), 'Contact: A'.repeat(20_000), 'C & '.repeat(50_000), 'do you use '.repeat(20_000), ' '.repeat(200_000), '-'.repeat(200_000)]) {
+  for (const text of ['a'.repeat(200_000), 'R '.repeat(100_000), 'a.'.repeat(100_000), 'M. '.repeat(60_000), 'good, '.repeat(40_000), 'Kontakt Frau '.repeat(15_000), 'Contact: A'.repeat(20_000), 'C & '.repeat(50_000), 'do you use '.repeat(20_000), 'German and '.repeat(20_000), 'Deutsch C1, '.repeat(17_000), 'no (planned) '.repeat(15_000), ' '.repeat(200_000), '-'.repeat(200_000)]) {
     const posting = { ...job(text), match: { keywords: Array.from({ length: 16 }, () => ({ word: text.slice(0, 60), importance: 'must' as const })) } };
     cvCheck({ job: posting, paragraphs: cv(text), structure: { ...structure, lines: [text], margins: text }, facts: [fact('x', 'skill', text.slice(0, 400), text.slice(0, 600)), fact('y', 'answer', `${text.slice(0, 399)}?`, 'Yes')] });
     verifyKeywords(posting.match.keywords, posting); keywordsOf(job(text));

@@ -437,13 +437,13 @@ test('a clean draft needs one writer and one checker request without private con
   assert.deepEqual(sendableFacts(facts).map(item => item.id), ['name', 'msc', 'bsc', 'job', 'thesis', 'skills', 'lang']);
 });
 
-test('the writer gets the proven keywords of the posting and is not offered the others', async () => {
+test('the writer gets the mentioned keywords as hints of the posting and is not offered the others', async () => {
   const { ask, calls } = fakeAsk(output(), { issues: [] });
   const posting = { ...job, description: 'You know SQL, Tableau and Python.', match: { keywords: ['SQL', 'Tableau', 'Python'].map(word => ({ word, importance: 'must' })) } } as unknown as Job;
   await write(ask, { job: { ...posting, match: { ...posting.match!, requirements: [] } } });
-  const { provenKeywords } = JSON.parse(calls[0].prompt) as { provenKeywords: { word: string; factIds: string[]; inCv: boolean }[] };
-  assert.ok(provenKeywords.length && provenKeywords.every(({ word, factIds, inCv }) => word !== 'Tableau' && factIds.length && inCv), JSON.stringify(provenKeywords));
-  assert.match(calls[0].system, /provenKeywords lists words of the posting that the named facts prove/);
+  const { keywordHints } = JSON.parse(calls[0].prompt) as { keywordHints: { word: string; factIds: string[]; inCv: boolean }[] };
+  assert.ok(keywordHints.length && keywordHints.every(({ word, factIds, inCv }) => word !== 'Tableau' && factIds.length && inCv), JSON.stringify(keywordHints));
+  assert.match(calls[0].system, /keywordHints lists words .* only a hint: .* use the word only when the fact really shows/);
 });
 
 test('a fact loses its contact details but keeps the work, and private facts stay here', () => {

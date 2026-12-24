@@ -14,7 +14,7 @@ export const maxKeywords = 16;
 
 type Token = { start: number; end: number; rawStart: number; rawEnd: number; capital: boolean; capitals: boolean; stray: boolean };
 /** The words of a text without the spaces and hyphens between them, so "Power BI", "Power-BI" and "PowerBI" read the same. A comma, a dot or a new line stays a border. */
-type Index = { raw: string; text: string; tokens: Token[]; starts: Map<number, number> };
+type Index = { raw: string; text: string; tokens: Token[]; starts: Map<number, number>; languages?: Levels };
 
 const tokenPattern = /\.net(?![\p{L}\p{N}])|[\p{L}\p{N}]+(?:\+\+|#(?![\p{L}\p{N}]))?/giu, softGap = /^(?:[^\S\n]|[-‐‑/&()'’]){0,3}$/;
 const fold = (text: string) => text.toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss');
@@ -26,14 +26,16 @@ const lettersWork = /^-(?:program|code|coding|kenntnis|erfahrung|skill|paket|pac
 /** "R" and "C" are also initials, driving licences and parts of "R&D"; "Go" is also a verb, and "Power BI" alone is not business intelligence in general. */
 function isStray(raw: string, token: string, start: number, end: number) {
   if (token.length > 2) return false;
-  const before = raw.slice(Math.max(0, start - 30), start), next = raw.slice(end, end + 12);
+  const before = raw.slice(Math.max(0, start - 40), start), next = raw.slice(end, end + 12);
   if (/^go$/i.test(token)) return /^[\s-]{1,2}(?:to|live|beyond|ahead|for|get|with|through|out|big|on)(?!\p{L})/iu.test(next);
   if (token.length > 1) return /^bi$/i.test(token) && /power[\s-]?$/i.test(before);
-  const single = /^\s?[&+]\s?\p{L}(?![\p{L}\p{N}+#])/u, name = /(?:^|[^\p{L}])(?!(?:In|Mit|With|Using|Und|And|Or|Oder|Sprache|Language|Software|Paket|Package|Statistik|Statistics|Programmierung|Programming)[^\S\n])\p{Lu}[\p{L}'-]*[^\S\n]+$/u;
+  const single = /^\s?[&+]\s?\p{L}(?![\p{L}\p{N}+#])/u;
+  // "Anna R." alone on a line, or after a word such as "Supervisor". "Advanced R." alone on a line is the language.
+  const name = /(?:(?:^|\n)[^\S\n]*(?!(?:advanced|basics?|base|embedded|ansi|modern|tools?|languages?|software|programm\p{L}*|statisti\p{L}*|sprachen?|kenntnisse|fortgeschritten\p{L}*|\p{L}*analys[ei]s?)[^\S\n])|(?<!\p{L})(?:by|von|bei|supervisor|betreuer(?:in)?|prof|dr|frau|herrn?|mrs?|ms)[.:]?[^\S\n]+(?:\p{Lu}[\p{L}'-]*[^\S\n]+)?)\p{L}[\p{L}'-]*[^\S\n]+$/iu;
   return !/\p{Lu}/u.test(token) || /^(?:['’+]|\/\d)/.test(next) || single.test(next) || /(?<![\p{L}\p{N}])\p{L}\s?[&+]\s?$/u.test(before)
     || /^-\p{L}/u.test(next) && !lettersWork.test(next) || /(?<!(?:embedded|ansi))-$/i.test(before) && /\p{L}-$/u.test(before) || /^c$/i.test(token) && /(?:[°º\d]|grad|objective)\s?$/i.test(before)
     || /^\.\s?\p{L}/u.test(next) && (!before.trim() || /(?:\n|\.|\p{Lu}[\p{L}'-]*)[^\S\n]*$/u.test(before) || /(?<!\p{L})(?:von|by|bei|herrn?|frau|mrs?|ms|prof|dr|supervisor|betreuer(?:in)?|contact|kontakt)[.:]?\s*$/iu.test(before))
-    || /^\.(?:\s|,|$)/.test(next) && name.test(before)
+    || /^\.(?:\s|,|$)/.test(next) && /\p{Lu}[\p{L}'-]*[^\S\n]+$/u.test(before) && name.test(before)
     || /(?:klasse|class|vitamin|hepatitis|serie|series|plan|führerschein|lizenz|typ|type|level|gebäude|building|haus|block|phase|kategorie|category|option|gruppe|group|grade|note|stufe|modell|model|zone|raum|room|abschnitt|section|appendix|anhang|score|team)\s?$/i.test(before);
 }
 function indexOf(source: string): Index {
@@ -137,17 +139,38 @@ Flink|Apache Flink
 BigQuery|Google BigQuery
 Data Visualization|Data Visualisation
 `);
-/** English = German. A translation proves a word, but a program that looks for the German word does not find the English one. */
-const pairs = `
-German|German language=Deutsch|deutsche Sprache
-English|English language=Englisch|englische Sprache
+/** Spoken languages, English = German. They have their own rules below: "Deutsche Bahn" says nothing about German. */
+const spokenPairs = `German=Deutsch
+English=Englisch
 French=Französisch
 Spanish=Spanisch
 Italian=Italienisch
-Turkish=Türkisch
-Arabic=Arabisch
-Persian|Farsi=Persisch|Farsi
+Portuguese=Portugiesisch
+Dutch=Niederländisch
+Polish=Polnisch
+Czech=Tschechisch
+Hungarian=Ungarisch
+Romanian=Rumänisch
+Greek=Griechisch
+Swedish=Schwedisch
+Danish=Dänisch
+Norwegian=Norwegisch
+Finnish=Finnisch
 Russian=Russisch
+Ukrainian=Ukrainisch
+Turkish=Türkisch
+Kurdish=Kurdisch
+Arabic=Arabisch
+Hebrew=Hebräisch
+Persian|Farsi=Persisch|Farsi
+Hindi=Hindi
+Urdu=Urdu
+Chinese|Mandarin=Chinesisch|Mandarin
+Japanese=Japanisch
+Korean=Koreanisch
+Vietnamese=Vietnamesisch`;
+/** English = German. A translation proves a word, but a program that looks for the German word does not find the English one. */
+const pairs = `${spokenPairs}
 ML|Machine Learning=Maschinelles Lernen|Maschinellem Lernen
 AI|Artificial Intelligence=KI|Künstliche Intelligenz
 Data Analysis|Data Analytics=Datenanalyse|Analyse von Daten
@@ -192,25 +215,65 @@ const canonical = (key: string) => { for (const form of forms(key)) { const name
 const known = (text: string) => { const parts = text.split(/\s*[/,&]\s*|-?\s+(?:und|and)\s+/); return parts.every(part => /^[RC]$/.test(part) || forms(keyOf(part)).some(key => knownKeys.has(key) || sameSpelling.has(key) || sameMeaning.has(key) || implied.has(key))); };
 /** Words that say nothing alone: "Projekt" in a CV is no "Projekterfahrung". */
 const vague = /^(?:it|edv|pc|computer|software|hardware|office|web|internet|daten|data|tools?|technik|technical|technisch|programmier|programming|coding|fach|grund|basis|basic|vor|sprach|language|fremdsprachen?|produkt|product|branchen?|industrie|industry|markt|market|methoden|menschen|kunden|customers?|clients?|team|teams|projekte?n?|projects?|berufs?|work|working|führungs?|leadership|praxis|praktische|practical|management|soft|hard|people|social|präsentations?|presentation|kommunikations?|communication|analyse|analytical|user|business|bereich|area|spezial|rechts|labor|auslands?)$/i;
-const language = /^\p{Lu}\p{Ll}{2,}isch$/u;
 /** The skill itself without "Kenntnisse", "Erfahrung" or "skills" around it. "Sehr gute" stays, because no fact proves it. */
 function coreOf(word: string) {
   const plain = word.replace(/\s+(?:in )?(?:Wort und Schrift|word and writing|(?:written|spoken) and (?:written|spoken))$/i, '').replace(/^((?:grund|basis|basic )?(?:kenntnisse|erfahrung(?:en)?|knowledge|experience|skills)\s+(?:in|im|mit|with|of|von)\s+(?:(?:der|dem|den|the)\s+)?)(.+)$/i, (all, _lead: string, rest: string) => vague.test(rest) ? all : rest);
   const [, stem = '', join = '', ending = ''] = /^(.*?[^\s-])([\s-]*)((?:sprach)?kenntnisse?n?|erfahrung(?:en)?|skills?|experience|knowledge)$/i.exec(plain) ?? [];
   if (!stem || vague.test(stem)) return plain;
-  if (known(stem) || language.test(stem) && !/\s/.test(join)) return stem;
+  if (known(stem)) return stem;
   return join === '-' && (/^(?:sprach)?kenntnis|^skill/i.test(ending) || /\p{Lu}.*\p{Lu}|\d/u.test(stem)) ? stem : plain;
 }
 
-const languages = new Set(pairs.slice(0, 9).flat(2));
-type Search = { keys: string[]; parts?: Search[] };
+// ---- Spoken languages ----
+
+const languages = new Map(pairs.slice(0, spokenPairs.split('\n').length).flatMap(sides => sides.flat().map(name => [name, sides] as const)));
+const languageName = `(?:${[...languages.keys()].join('|')})`, skillWord = '(?:sprach)?(?:kenntnisse?n?|skills?|niveau)', cefr = '(?<![a-z0-9])[abc][12](?![a-z0-9])';
+/** What may follow a language that stands for itself: a border, a level, "skills" or a small word. "Deutsche Bahn" and "German market" have none of them. */
+const border = `\\s*(?:$|[.,;:?!|/()\\[\\]–—•·=&+]|-(?:\\s|$|${languageName}|[abc][12]))|\\s+(?:-|${cefr}|${languageName}|niveau|level|fluen|native|mother|mutter|verhandlungs|fliessend|sehr gut|gut(?![a-z])|very|good|excellent|advanced|grundkenn|intermediate|basic|beginner|proficien|conversational|certificat|zertifikat|speaker|writ|spoken|in wort|(?:to|into|for|with|at|on|as|auf|als|fuer|mit|bei|ins?|or|oder)(?![a-z]))`;
+const mention = new RegExp(`(?<![a-z0-9])(?<name>${languageName})(?:e[nr]? sprach(?:e|kenntnisse?n?)|[ -]?${skillWord}(?![a-z])| language(?: skills)?(?![a-z])|(?=${border}|\\s+(?:and|und)\\s+(?:[a-z]+ ){0,2}${languageName}(?:[ -]?${skillWord})?(?:${border})|(?<=(?<![a-z])auf ${languageName})\\s))`, 'g');
+const native = /(?<!(?:near|nearly|almost|fast)[ -])(?:native|mother tongue|muttersprach)/, nativeBefore = /(?:native|native language|mother tongue|muttersprach[a-z]*)\s*[:(–-]?\s*$/;
+const levelBefore = new RegExp(`(?:^|[,;:|(/–]\\s*)(${cefr})[ -]*(?:(?:level|niveau|in|auf)\\s+)*$`), levelOfNext = new RegExp(`[,;|/]\\s*${cefr}[ -]*(?:(?:level|niveau|in)\\s+)*$`);
+/** A level that is only a goal, or belongs to a course that may not be finished. */
+const unfinished = /(?<![a-z])(?:course|goal|target|aim|progress|prepar|towards|until|[a-z]*kurs|ziel|bis|vorbereitung|angestrebt)/;
+const highest = (text: string) => Math.max(0, ...text.split(/[,;()]/).filter(part => !unfinished.test(part)).map(part => {
+  // "B1/B2" is between the two, so only the lower one is sure.
+  const levels = [...part.replace(new RegExp(`(${cefr})\\s*[/–-]\\s*${cefr}`, 'g'), '$1').matchAll(new RegExp(cefr, 'g'))].map(([level]) => (level.charCodeAt(0) - 97) * 2 + Number(level[1]));
+  return native.test(part) ? 6 : Math.max(0, ...levels);
+}));
+type Levels = Map<string, number>;
+/** Every language a text names as a language, with its highest level on the same line: 1 for A1 to 6 for C2 and native, 0 when no level stands there. */
+function languagesIn(text: string): Levels {
+  const found: Levels = new Map();
+  for (const line of tidy(text).split('\n')) {
+    const clean = fold(certain(line, true)), all = [...clean.matchAll(mention)];
+    if (!all.length || /nationalit|staatsangehoerig|staatsbuerger|citizen/.test(clean)) continue;
+    all.forEach((match, at) => {
+      const from = at ? all[at - 1].index + all[at - 1][0].length : 0, end = match.index + match[0].length, next = all[at + 1]?.index ?? clean.length;
+      const before = clean.slice(Math.max(from, match.index - 30), match.index), after = clean.slice(end, Math.min(next, end + 45)).split(/\.\s/)[0];
+      const level = nativeBefore.test(before) ? 6 : highest(levelBefore.exec(before)?.[1] ?? '') || highest(all[at + 1] ? after.replace(levelOfNext, '') : after);
+      found.set(match.groups!.name, Math.max(found.get(match.groups!.name) ?? 0, level));
+    });
+  }
+  return found;
+}
+const languageFiller = new RegExp(`(?<![a-z])(?:e[nr]? )?(?:(?:sprach|grund)?kenntnisse?n?|skills?|knowledge|language|sprache|in|of|auf|at|und|and|wort|schrift|word|writing|written|spoken|niveau|level|mind|mindestens|minimum|min|at least|ab|or higher|oder hoeher)(?![a-z])`, 'g');
+/** A keyword that asks for one language and perhaps a level, and for nothing else. "Sehr gute Deutschkenntnisse" asks for more than a fact can show. */
+function languageOf(word: string) {
+  const text = fold(tidy(word)), names = [...text.matchAll(new RegExp(`(?<![a-z0-9])${languageName}(?=e[nr]? sprach|${skillWord}|[^a-z0-9]|$)`, 'g'))];
+  if (names.length !== 1) return undefined;
+  const levels = [...text.matchAll(new RegExp(cefr, 'g'))].map(([level]) => highest(level));
+  let rest = text.replace(names[0][0], ' ').replace(new RegExp(cefr, 'g'), ' ').replace(languageFiller, ' ');
+  if (levels.length) rest = rest.replace(/(?<![a-z])(?:sehr|gutes?|very|good|excellent|fluent|fliessend(?:es)?|verhandlungssicher(?:es)?)(?![a-z])/g, ' ');
+  return /[a-z0-9]/.test(rest) ? undefined : { name: names[0][0], level: levels.length ? Math.min(...levels) : 0 };
+}
+
+type Search = { keys: string[]; language?: { names: string[]; level: number }; parts?: Search[] };
 /** 'cv': the word in any spelling. 'translation': only its names in the other language. 'proof': both, and tools that prove it. */
 function searchFor(given: string, mode: 'cv' | 'translation' | 'proof' = 'cv'): Search {
-  const [, spoken, level] = /^(.+?)[\s-]*(?:(?:auf|at)\s+)?(?:(?:Niveau|level)\s+)?\(?([ABC][12])\)?(?:[\s-]?(?:Niveau|level))?$/i.exec(given.trim()) ?? [], name = spoken && coreOf(spoken);
-  // "Deutsch C1" needs the level beside the language; a higher one proves it too.
-  if (name && (language.test(name) || languages.has(keyOf(name)))) {
-    const names = searchFor(name, mode).keys, levels = mode === 'proof' ? ['a1', 'a2', 'b1', 'b2', 'c1', 'c2'].filter(item => item >= level.toLowerCase()) : [level.toLowerCase()];
-    return { keys: names.flatMap(item => levels.map(value => item + value)) };
+  const spoken = languageOf(given);
+  if (spoken) {
+    const sides = languages.get(spoken.name)!, own = sides.find(side => side.includes(spoken.name))!, foreign = sides.flat().filter(name => !own.includes(name));
+    return { keys: [], language: { names: mode === 'cv' ? own : mode === 'translation' ? foreign : sides.flat(), level: spoken.level } };
   }
   const word = coreOf(given), proof = mode === 'proof';
   let keys = forms(keyOf(word));
@@ -220,9 +283,12 @@ function searchFor(given: string, mode: 'cv' | 'translation' | 'proof' = 'cv'): 
   if (proof) { add(others(sameMeaning, keys)); add(others(sameSpelling, keys)); add(keys.flatMap(key => implied.get(key) ?? [])); add(others(sameSpelling, keys)); }
   // "HTML/CSS" is also there when a list names both.
   const parts = word.split(/\s*[/,&+]\s*|-?\s+(?:und|and)\s+/).filter(Boolean);
-  return { keys, ...(parts.length > 1 && !/\+\+/.test(word) && parts.every(part => keyOf(part).length > 2 || /^(?:R|C|C#|Go|JS|TS|ML|AI|KI|BI)$/.test(part)) ? { parts: parts.map(part => searchFor(part, mode)) } : {}) };
+  if (parts.length < 2 || /\+\+/.test(word) || !parts.every(part => keyOf(part).length > 2 || /^(?:R|C|C#|Go|JS|TS|ML|AI|KI|BI)$/.test(part))) return { keys };
+  const searches = parts.map(part => searchFor(part, mode));
+  return { keys: searches.some(part => part.language) ? [] : keys, parts: searches };
 }
-const holds = (index: Index, { keys, parts }: Search): boolean => keys.some(key => findKey(index, key)) || !!parts?.every(part => holds(index, part));
+const speaks = (levels: Levels, { names, level }: NonNullable<Search['language']>) => names.some(name => (levels.get(name) ?? -1) >= level);
+const holds = (index: Index, { keys, language, parts }: Search): boolean => language ? speaks(index.languages ??= languagesIn(index.raw), language) : keys.some(key => findKey(index, key)) || !!parts?.every(part => holds(index, part));
 /** Every part stands there, at least one of them only in the other language. */
 const holdsTranslation = (index: Index, word: string) => { const own = searchFor(word), other = searchFor(word, 'translation'); return holds(index, other) || !!own.parts?.every((part, at) => holds(index, part) || holds(index, other.parts![at])); };
 
@@ -251,19 +317,20 @@ const personalWord = /^(?:e-?mail(?:[- ]?adresse)?|telefon(?:nummer)?|phone(?: n
 const legalForm = /(?:^|\s)(?:gmbh|ag|se|kg|kgaa|ug|e\.?\s?v\.?|inc\.?|ltd\.?|llc|co\.?|&)(?=\s|$)/giu;
 
 const postingText = (job: Pick<Job, 'title' | 'description'>) => `${job.title}\n${job.description}`;
-/** Names after "Ansprechpartnerin", "Kontakt" or "Frau". "Ansprechpartner für Kunden" is a task, so a capital letter must follow. */
-const person = /(?<!\p{L})(?:(?:[Aa]nsprech(?:partner(?::?in)?|person)|[Kk]ontakt(?:person)?|[Cc]ontact(?: person)?|[Rr]ecruiter(?:in)?)[^\S\n]*[:–-]?\s{0,3}(?=(?!Cent(?:er|re))\p{Lu}[\p{L}'-]*\.?[^\S\n]\p{Lu})([^\n]{0,80})|(?:Frau|Herrn?|Mrs?\.?|Ms\.?|Dr\.|Prof\.)[^\S\n]+(\p{Lu}[\p{L}'-]*(?:[^\S\n]\p{Lu}[\p{L}'-]*){0,2}))/gu, titled = /^(?:Frau|Herrn?|Mrs?\.?|Ms\.?|Miss|Dr\.?|Prof\.?)\s+\p{Lu}/u;
+/** Names directly after "Ansprechpartnerin:" or a title. Without the colon, "Contact Management" is a skill. */
+const person = /(?<!\p{L})(?:(?:Ansprech(?:partner|person)|Kontakt|Contact|Recruiter)[^\n:]{0,25}:\s{0,3}(?:(?:Frau|Herrn?|Mrs?\.?|Ms\.?|Dr\.|Prof\.)[^\S\n]+)*(\p{Lu}[\p{L}'-]*(?:[^\S\n]\p{Lu}[\p{L}'-]*){1,2})|(?:(?:Frau|Herrn?|Mrs?\.?|Ms\.?|Dr\.|Prof\.)[^\S\n]+)+(\p{Lu}[\p{L}'-]*(?:[^\S\n]\p{Lu}[\p{L}'-]*){0,2}))/gu, titled = /^(?:Frau|Herrn?|Mrs?\.?|Ms\.?|Miss|Dr\.?|Prof\.?)\s+\p{Lu}/u;
+const lastWord = (name: string) => keyOf(name.replace(/\s\([^)]*\)$/, '').split(/\s/).at(-1)!);
 const cities = 'Berlin|Hamburg|München|Munich|Köln|Cologne|Frankfurt|Frankfurt am Main|Stuttgart|Düsseldorf|Leipzig|Dortmund|Essen|Bremen|Dresden|Hannover|Hanover|Nürnberg|Nuremberg|Duisburg|Bochum|Bonn|Münster|Karlsruhe|Mannheim|Augsburg|Aachen|Heidelberg|Erlangen|Potsdam|Freiburg|Mainz|Darmstadt|Deutschland|Germany|Europa|Europe|Remote|Home Office'.split('|').map(keyOf);
 /** Keeps only words that really stand in the posting and say something about skills. What fails is dropped silently: it says nothing about the job. */
 export function verifyKeywords(found: Keyword[], job: Posting): Keyword[] {
-  const text = postingText(job), index = indexOf(text), people = indexOf([...text.matchAll(person)].map(match => match[1] ?? match[2]).join('\n')), others = indexOf(text.replace(person, '\n')), where = new Set([...cities, ...(job.location ?? '').split(/[,;/|()–]|\s-\s/).map(keyOf), keyOf(job.location ?? '')]);
-  const isPerson = (word: string, key: string) => titled.test(word) || /^\p{Lu}[\p{Ll}'-]+(?:[\s-]\p{Lu}[\p{Ll}'-]+){0,3}(?:\s\([^)]*\))?$/u.test(word) && !!findKey(people, key) && !findKey(others, key);
+  const text = postingText(job), index = indexOf(text), surnames = new Set([...text.matchAll(person)].map(match => lastWord(match[1] ?? match[2]))), where = new Set([...cities, ...(job.location ?? '').split(/[,;/|()–]|\s-\s/).map(keyOf), keyOf(job.location ?? '')]);
+  const isPerson = (word: string) => titled.test(word) || /^\p{Lu}[\p{Ll}'-]+(?:[\s-]\p{Lu}[\p{Ll}'-]+){0,3}(?:\s\([^)]*\))?$/u.test(word) && surnames.has(lastWord(word));
   const company = keyOf(job.company.replace(legalForm, ' ')), kept = new Map<string, Keyword>();
   for (const { word: given, importance } of found) {
-    const word = given.replace(/\s+/g, ' ').trim().replace(/^["'„“”«»•*-]+\s*|\s*["'“”«»,;:]+$/gu, '').replace(/^([^.]*)\.$/, '$1').trim(), core = coreOf(word), written = [word, core].find(item => forms(keyOf(item)).some(form => findKey(index, form)));
+    const word = given.replace(/\s+/g, ' ').trim().replace(/^["'„“”«»•*-]+\s*|\s*["'“”«»,;:]+$/gu, '').replace(/^([^.]*)\.$/, '$1').trim(), core = coreOf(word), written = [word, core].find(item => forms(keyOf(item)).some(form => findKey(index, form))) ?? (languageOf(word) && holds(index, searchFor(word)) ? word : undefined);
     if (!written) continue;
     const key = keyOf(core);
-    if (!knownKeys.has(key) && (isPerson(word, keyOf(written)) || where.has(key))) continue;
+    if (!knownKeys.has(key) && !languageOf(word) && (isPerson(word) || where.has(key))) continue;
     if (!/\p{L}/u.test(word) || word.length > 60 || word.split(' ').length > 6 || softSkill.test(word) || personalWord.test(word) || isContact(word) || redactContact(word) !== word || key === company && !knownKeys.has(key)) continue;
     const name = canonical(key), known = kept.get(name);
     if (known) { if (importance === 'must') known.importance = 'must'; } else if (kept.size < maxKeywords) kept.set(name, { word: written, importance });
@@ -300,33 +367,75 @@ export function keywordsOf(job: JobText): Pick<CvCheck, 'from'> & { keywords: Ke
 // ---- Proof and presence ----
 
 // In doubt a skill is not proven: the writer may use every proven word.
-const denied = /(?<!\p{L})(?:no|not|never|none|nope|without|neither|nor|zero|nein|nee|nö|nicht|nie|niemals|kein\p{L}*|ohne|kaum|wenig|hardly|barely|little|unfamiliar|except|außer|instead|rather|unlike|statt|anstatt|stop\p{L}*)(?!\p{L})|n['’]t(?!\p{L})/iu;
-const planned = /(?<!\p{L})(?:want\p{L}*|wish\p{L}*|would|could|should|might|maybe|perhaps|plan(?:ning|ned|s)?|hope|will|willing|soon|future|goals?|learn|to learn|(?:am|are|is|you|currently|now|just|still|started|start) learning|interest\p{L}*|curious|new to|heard|read about|looking for|prefer\p{L}*|need\p{L}*|möcht\p{L}*|würd\p{L}*|wünsch\p{L}*|will|wollen|willst|plane\p{L}*|geplant|bald|zukünftig|künftig|vielleicht|könnte\p{L}*|lern\p{L}*|neu für|gehört|interess\p{L}*|such(?:e|st|en)|bevorzug\p{L}*|brauch\p{L}*|ziele?|bereit)(?!\p{L})/iu;
-/** The same for the lines of a CV, where "without" and "planning" are ordinary words. */
-const wished = /(?<!\p{L})(?:interest(?:ed)? in|interess(?:e|iert) an|would like|möchte|(?:want|wants|willing|plan|planning|like) to learn|(?:currently|am|started) learning|no (?:\p{L}+ )?(?:experience|knowledge)|keine? (?:\p{L}+ )?(?:erfahrung|kenntnisse)|not yet|noch nicht)(?!\p{L})/iu, wishes = /^(?:(?:my |meine )?(?:interests?|interessen|hobb\p{L}*|goals?|ziele?|wishes|wünsche)|learning goals?|lernziele?|planned|geplant)(?!\p{L})/iu;
-/** Questions where "yes" says that the person knows it, and words that leave open what the "yes" is about. */
-const asksSkill = /^(?:and |und )?(?:(?:do|did|have|are|can) you|(?:kenn|ha|kann|könn|beherrsch|sprich|sprech|nutz|benutz|verwend|arbeite|bist|sind|programmier)\p{L}* (?:du|sie))(?!\p{L}).*(?<!\p{L})(?:know|use|used|using|work(?:ed)? with|experienced?|familiar|skills?|speak|built|programm?ed|program|erfahrung\p{L}*|gearbeitet|arbeite\p{L}*|genutzt|benutz\p{L}*|nutz\p{L}*|verwend\p{L}*|kenn\p{L}*|kannst|können|beherrsch\p{L}*|sprich\p{L}*|sprech\p{L}*|programmier\p{L}*)(?!\p{L})/iu;
-const isOpen = /(?<!\p{L})(?:or|oder|either|any|one of|eines|such as|like|e\.?\s?g|for example|for instance|zum beispiel|beispielsweise|z\.?\s?b|bzw|similar|ähnlich\p{L}*|etc|usw|what|who|about|was|wer|someone|anyone|jemand\p{L}*|colleagues?|kolleg\p{L}*|training|schulung)(?!\p{L})|\p{L}{2,}\s*\/\s*\p{L}{2,}/iu;
-const bareYes = new Set('yes ja of course sure definitely absolutely natürlich klar sicher i do have did can am habe hab ich kann kenne know it in im at an am auf der die das den dem a the for since seit für from on during während my meinem meiner mein one two three several many mehrere mehreren vielen einem einer project projects projekt projekten projekte university uni universität studium studies work job arbeit beruf internship praktikum thesis bachelorarbeit masterarbeit year years jahr jahre jahren month months monate monaten daily täglich weekly often oft regularly regelmäßig very well sehr gut fluent fluently fließend native'.split(' '));
-const cefr = /(?<![\p{L}\p{N}])[abc][12](?![\p{L}\p{N}])/giu, unfinished = /(?<!\p{L})(?:course|goal|target|progress|prepar\p{L}*|until|\p{L}*kurs|ziel\p{L}*|bis|vorbereitung)(?!\p{L})/iu;
-function factIndex({ category, label, value, fields }: ProofFact) {
-  if (category !== 'answer') {
-    const details = Array.isArray(fields) ? fields.map(field => field.value) : Object.values(fields ?? {});
-    if (wishes.test(label) || /^\W*(?:no|none|not|never|nein|nicht|keine?)(?!\p{L})/iu.test(value) || wished.test(value.split(/[;\n]|\.\s/)[0])) return indexOf('');
-    return indexOf([category === 'language' && !unfinished.test(value) && !denied.test(value) && !planned.test(value) ? `${label} ${value}` : `${label}\n${value}`, ...details].join('\n').split(/(?<=[;\n]|\.\s)/).filter(part => !wished.test(part)).join(''));
+/** A whole part about a wish or about something the person cannot do. */
+const wished = /(?<!\p{L})(?:interest(?:ed)? in|interess(?:e|iert) (?:an|mich)|would (?:like|love)|möchte|(?:want|wants|willing|plan|planning|like|hope|going) to|(?:currently|am|started|still) learning|lerne (?:ich|gerade|aktuell|derzeit)|heard (?:of|about)|gehört|new to me|neu für mich|(?:no|little|hardly any) (?:\p{L}+ )?(?:experience|knowledge)|(?:keine?|kaum|wenig) (?:\p{L}+ )?(?:erfahrung|kenntnisse)|not yet|noch nicht|(?:planned|geplant)\s*$)(?!\p{L})/iu;
+const refused = /(?<!\p{L})(?:not(?! only| just)|never|nicht(?! nur)|nie|niemals|hardly|barely|kaum)(?!\p{L})|n['’]t(?!\p{L})/iu;
+/** From here on a part says what is missing: "Docker, no Kubernetes". "No. 1" and "No-code" are names. */
+const lacking = /(?<!\p{L})(?:(?:noch )?kein\p{L}*|no|without|ohne|except|außer|instead of|rather than|unlike|statt|anstatt)(?!\p{L}|-\p{L}|\.?\s*\d).*$/iu;
+/** A part that says only this speaks about the word before it: "Docker (planned)", "Docker: none". */
+const onlyDoubt = /^\W*(?:(?:is|still|currently|noch|gerade|derzeit|aktuell)\s+)*(?:no(?:ne|pe|t yet|t)?|nein|nicht|noch nicht|never|kein\p{L}*(?: (?:kenntnisse|erfahrung))?|no (?:knowledge|experience)|planned|geplant|learning|lerne ich(?: gerade)?|in (?:progress|planning|planung|arbeit|vorbereitung)|angestrebt|not used)(?: yet)?\W*$/iu;
+/** The text without its denied and planned parts. Lists have parts between commas and brackets, sentences only whole sentences. */
+function certain(text: string, list: boolean) {
+  const pieces = text.split(list ? /([,;:()[\]\n|]|[.!?](?=\s))/ : /([;\n]|[.!?](?=\s))/), kept: string[] = [];
+  let last = 0, muted = false;
+  for (let at = 0; at < pieces.length; at += 2) {
+    const part = pieces[at], border = pieces[at + 1] ?? '', doubt = onlyDoubt.test(part);
+    // "B1, still learning" keeps the level; "C1 (planned)" does not.
+    if (doubt && border !== ':' && !muted && !(pieces[at - 1] === ',' && /^\s*[ABC][12]\s*$/i.test(kept[last] ?? ''))) kept[last] = '';
+    // "Planned: Docker, Kafka" is about everything up to the end of the list.
+    if ((doubt || wished.test(part) || refused.test(part)) && border === ':') muted = true;
+    const good = muted || doubt || wished.test(part) || refused.test(part) ? '' : part.replace(lacking, '');
+    if (/\p{L}/u.test(good)) last = kept.length;
+    kept.push(good, border);
+    if (/[;\n)\].]/.test(border)) muted = false;
   }
-  const questions = label.split(/(?<=[?!.])\s+/).filter(part => part.endsWith('?')), question = questions.join(' ') || label;
-  if ([value, question].some(text => denied.test(text) || planned.test(text))) return indexOf('');
-  // "Do you know Power BI or Tableau?" – "Yes, Power BI" names what is true, so only a bare yes confirms the question itself.
-  const words = value.toLowerCase().replace(question.search(cefr) < 0 ? cefr : '', '').match(/\p{L}+/gu) ?? [];
-  const confirmed = /^(?:yes|ja)$/.test(words[0] ?? '') && words.every(item => bareYes.has(item)) && questions.length < 2 && asksSkill.test(question) && !isOpen.test(question);
-  return indexOf(confirmed ? `${value}\n${question}` : value);
+  return kept.join('');
 }
-/** For every keyword the accepted facts that name it, also in the other language. */
+/** A label that is only a heading for wishes. "Goal tracking app" is a project. */
+const wishes = /^\W*(?:(?:my|meine|personal|persönliche|career|berufliche|professional|learning|future|hobb\p{L}*|interests?|interessen)\W+(?:(?:and|und)\s+)?)*(?:interests?|interessen|hobb\p{L}*|goals?|ziele?|lernziele?|wishes|wünsche|(?:planned|geplante?)(?: (?:skills?|courses?|kurse?|certificat\p{L}*|zertifikat\p{L}*|kenntnisse))?)\W*$/iu;
+/** Words in a question or beside a "yes" that leave open what is true. */
+const unclear = /(?<!\p{L})(?:no|not|never|without|nein|nicht|nie|kein\p{L}*|noch kein\p{L}*|ohne|little|wenig|kaum|hardly|want|wish|would|could|should|plan|planning|hope|will|learn|(?:are you|currently|still|started) learning|need|interested|new|heard|möcht\p{L}*|würd\p{L}*|woll\p{L}*|willst|plan(?:st|en)|lern\p{L}*|brauch\p{L}*|interess\p{L}*|neu|gehört)(?!\p{L})/iu;
+/** The only questions where a plain "yes" says that the person knows X. */
+const clearQuestions = [
+  /^do you (?:know|speak|use|work with|have (?:(?:any|some|practical|work) )?(?:experience|knowledge) (?:with|in|of|using)) (.+)\?$/i, /^have you (?:ever |already )?(?:used|worked with|programmed in) (.+)\?$/i,
+  /^are you (?:familiar with|experienced (?:in|with)|proficient in|fluent in) (.+)\?$/i, /^can you (?:use|speak|work with|program in) (.+)\?$/i, /^(?:is|are) (.+) (?:one|part) of your skills\?$/i,
+  /^(?:kennst du|kennen sie|beherrschst du|beherrschen sie|sprichst du|sprechen sie|nutzt du|nutzen sie|arbeitest du mit|arbeiten sie mit|programmierst du in|programmieren sie in) (.+)\?$/i, /^(?:kannst du|können sie) (.+?)(?: sprechen| benutzen| programmieren)?\?$/i,
+  /^(?:hast du|haben sie) (?:(?:schon|bereits) )?(?:(?:praktische )?(?:erfahrung(?:en)?|kenntnisse) (?:mit|in) (.+)|mit (.+) gearbeitet|(.+) (?:benutzt|genutzt|verwendet)|(.+kenntnisse))\?$/i,
+];
+const choice = /(?<!\p{L})(?:or|oder|such as|like|wie|e\.?\s?g|for example|for instance|zum beispiel|z\.?\s?b|etc|usw)(?!\p{L})/iu;
+const bareYes = new Set('yes ja of course sure definitely absolutely natürlich klar sicher i do have did can am habe hab ich kann kenne know it in im at an am auf der die das den dem a the for since seit für from on during while my meinem meiner mein one two three several many mehrere mehreren vielen einem einer project projects projekt projekten projekte university uni universität studium studies work job arbeit beruf internship praktikum thesis bachelorarbeit masterarbeit year years jahr jahre jahren month months monate monaten daily täglich weekly often oft regularly regelmäßig very well sehr gut fluent fluently fließend native'.split(' '));
+const anyLevel = /(?<![\p{L}\p{N}])[abc][12](?![\p{L}\p{N}])/giu;
+type Proof = { index: Index; languages: Levels; confirmed: Index[] };
+const nothing = (): Proof => ({ index: indexOf(''), languages: new Map(), confirmed: [] });
+function answerProof(label: string, value: string): Proof {
+  const questions = label.split(/(?<=[?!.])\s+/).filter(part => part.endsWith('?')), question = (questions.join(' ') || label).trim();
+  if (unclear.test(question) || /^\W*(?:no|nope|nein|nee|nö)(?!\p{L}|-\p{L}|\.?\s*\d)/iu.test(value)) return nothing();
+  const own = certain(value, false), words = value.toLowerCase().replace(anyLevel, '').match(/\p{L}+/gu) ?? [];
+  const isYes = /^(?:yes|ja)$/.test(words[0] ?? '') && words.every(item => bareYes.has(item)) && questions.length === 1 && !choice.test(question);
+  const asked = isYes ? clearQuestions.flatMap(form => form.exec(question)?.slice(1).find(Boolean) ?? [])[0] ?? '' : '';
+  // "Have you used Docker at work?" asks about Docker; what follows is only where or why.
+  const confirmed = asked.replace(/\s+(?:in|at|for|during|im|bei|für|am|an|auf)\s.*$/i, '').split(/\s*[,&]\s*|-?\s+(?:und|and)\s+/).filter(Boolean).map(item => indexOf(coreOf(item)));
+  const topic = [...languagesIn(question).keys()], level = value.match(anyLevel);
+  const spoken = !topic.length && !/language|sprache|speak|sprech|sprich/i.test(question) ? new Map<string, number>()
+    : languagesIn(topic.length === 1 && level && !languagesIn(own).size ? `${topic[0]}: ${own}` : asked && !level ? asked : own);
+  return { index: indexOf(own), languages: spoken, confirmed };
+}
+function proofOf({ category, label, value, fields }: ProofFact): Proof {
+  if (category === 'answer') return answerProof(label, value);
+  const list = category === 'skill' || category === 'language', details = (Array.isArray(fields) ? fields : Object.entries(fields ?? {}).map(([name, text]) => ({ label: name, value: text }))).filter(field => !onlyDoubt.test(field.label));
+  const sure = certain(value, list), first = value.split(/[;\n]|\.\s/)[0];
+  if (wishes.test(label) || !/[\p{L}\p{N}]/u.test(sure) || !list && (onlyDoubt.test(value) || wished.test(first))) return nothing();
+  return {
+    index: indexOf([label, sure, ...details.map(field => certain(field.value, list))].join('\n')), confirmed: [],
+    languages: category === 'language' ? languagesIn([`${label}: ${value}`, ...details.map(field => `${field.label}: ${field.value}`)].join(', ').replace(/\n/g, languagesIn(label).size ? ', ' : '\n')) : new Map(),
+  };
+}
+const isWhole = (index: Index, key: string) => { const place = findKey(index, key); return !!place && place.first === index.tokens[0] && place.last === index.tokens.at(-1); };
+/** For every keyword the accepted facts that name it, also in the other language. Code compares words, so the user and the writer still have to read the fact. */
 export function provenBy(words: string[], facts: ProofFact[]): Map<string, string[]> {
-  const indexed = facts.map(fact => ({ id: fact.id, index: factIndex(fact) }));
+  const indexed = facts.map(fact => ({ id: fact.id, ...proofOf(fact) }));
   const proof = (search: Search): string[] => {
-    const direct = indexed.filter(({ index }) => search.keys.some(key => findKey(index, key))).map(({ id }) => id);
+    const direct = indexed.filter(({ index, languages: levels, confirmed }) => search.language ? speaks(levels, search.language) : search.keys.some(key => findKey(index, key) || confirmed.some(item => isWhole(item, key)))).map(({ id }) => id);
     if (direct.length || !search.parts) return direct;
     const parts = search.parts.map(proof);
     return parts.every(ids => ids.length) ? [...new Set(parts.flat())] : [];
@@ -338,7 +447,7 @@ export function editedLines(paragraphs: Pick<CvParagraph, 'index' | 'text'>[], e
   const changed = new Map(edits.map(edit => [edit.paragraph, edit]));
   return paragraphs.flatMap(({ index, text }) => { const edit = changed.get(index); return !edit ? [text] : edit.action === 'remove' ? [] : [edit.text]; });
 }
-/** What the writer may use: keywords that accepted facts prove, and whether the CV already names them. */
+/** Hints for the writer: keywords that accepted facts name, and whether the CV already names them. */
 export function provenKeywords(job: JobText, facts: ProofFact[], paragraphs: Pick<CvParagraph, 'index' | 'text'>[]) {
   const words = keywordsOf(job).keywords.map(({ word }) => word), proof = provenBy(words, facts), cv = indexOf(editedLines(paragraphs).join('\n'));
   return words.flatMap(word => { const factIds = proof.get(word)!; return factIds.length ? [{ word, factIds, inCv: holds(cv, searchFor(word)) }] : []; });
