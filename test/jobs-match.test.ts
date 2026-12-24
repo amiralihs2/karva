@@ -83,7 +83,7 @@ test('only postings in Germany pass', () => {
 
 test('the places of a track are respected', () => {
   const munich = [track({ locations: ['Munich'] })], bavaria = [track({ locations: ['Bayern'] })];
-  assert.ok(kept({ location: 'München' }, munich) && !kept({ location: 'Berlin' }, munich) && !kept({ location: 'Grünwald' }, munich));
+  assert.ok(kept({ location: 'München' }, munich) && !kept({ location: 'Berlin' }, munich) && !kept({ location: 'Lindau' }, munich));
   assert.ok(kept({ location: 'Nürnberg' }, bavaria) && !kept({ location: 'Hamburg' }, bavaria));
   assert.ok(kept({ location: 'Berlin', remote: true }, munich) && kept({ location: 'Deutschland' }, munich));
   assert.ok(score({ location: 'Deutschland' }, munich)! < score({ location: 'München' }, munich)!);
@@ -140,6 +140,13 @@ test('a town outside the list is not every town of its state', () => {
   for (const location of ['Parsdorf, Bavaria, Germany', 'Gilching, Bayern', 'Lindau, BY', '']) assert.equal(kept({ location }, franken), false, location);
   for (const location of ['Erlangen, Bayern', 'Bavaria', 'Bayern, Germany', 'BY', 'Germany', 'Raum Erlangen', 'Remote job', 'Remote in Germany']) assert.ok(kept({ location }, franken), location);
   assert.ok(kept({ location: 'Parsdorf, Bavaria' }, [track({ locations: ['Bavaria'] })]));
+});
+
+test('a town next door passes with a small penalty', () => {
+  const near = (city: string, town: string) => { const tracks = [track({ locations: [city] })]; return score({ location: city }, tracks)! - (score({ location: town }, tracks) ?? 0); };
+  for (const [city, town] of [['Munich', 'Parsdorf, Bavaria, Germany'], ['München', '82205 Gilching'], ['Munich', 'Garching bei Mchn.'], ['Munich', 'Grafelfing'], ['Munich', 'Gräfelfing'], ['Nuremberg', 'Erlangen'], ['Erlangen', 'Herzogenaurach'], ['Erlangen', 'Fürth, BY'],
+    ['Berlin', 'Potsdam, Brandenburg'], ['Hamburg', 'Norderstedt'], ['Frankfurt am Main', 'Mörfelden-Walldorf'], ['Frankfurt', 'Eschborn'], ['Stuttgart', 'Leinfelden-Echterdingen'], ['Cologne', 'Hürth']] as const) assert.equal(near(city, town), 10, `${city}: ${town}`);
+  for (const [city, town] of [['Munich', 'Herzogenaurach'], ['Nuremberg', 'Garching'], ['Nuremberg', 'Furth im Wald'], ['Berlin', 'Cottbus'], ['Garching', 'Munich'], ['Munich', 'Haarlem, Netherlands']] as const) assert.equal(kept({ location: town }, [track({ locations: [city] })]), false, `${city}: ${town}`);
 });
 
 test('manager roles rank below student and junior roles unless the track is about management', () => {
@@ -238,12 +245,15 @@ test('work facts stay and private answers go', () => {
   const work: Partial<Fact>[] = [
     { label: 'GitHub traffic dashboard project', category: 'experience', value: 'Python and SQL' }, { label: 'LinkedIn Learning: Power BI certificate', category: 'education', value: 'Power BI' },
     { label: 'Website analytics, Muster GmbH', category: 'experience', value: 'Reports' }, { label: 'What was your role in the website project?', category: 'answer', value: 'Testing' }, { label: 'Can you relocate, and do you live in Germany?', category: 'answer', value: 'Yes' },
+    { label: 'Do you have a GitHub account?', category: 'answer', value: 'Yes.' }, { label: 'What did you build for the website?', category: 'answer', value: 'Python reports' }, { label: 'GitHub username analysis', category: 'experience', value: 'Python and SQL' },
     { label: 'Do you need a visa or have EU citizenship?', category: 'answer', value: 'Student visa' },
   ];
   assert.deepEqual(shared(...work), work.map(({ label, value }) => [label, value]));
   assert.deepEqual(shared(
     { label: 'Where do you live now?', category: 'answer', value: 'Musterstraße 12, 10115 Berlin' }, { label: 'How can employers reach you?', category: 'answer', value: '0176 123 456 78' }, { label: 'What is your nationality?', category: 'answer', value: 'Beispielland' },
     { label: 'What is your date of birth?', category: 'answer', value: '3 April 1999' }, { label: 'GitHub', category: 'answer', value: 'mina-b' }, { label: 'LinkedIn profile', category: 'experience', value: 'mina-b' },
+    ...['GitHub username', 'GitHub user name', 'LinkedIn handle', 'Xing ID', 'GitHub profile name', 'What is your GitHub username?', 'Do you have a LinkedIn or personal website?', 'Wie lautet dein GitHub-Benutzername?', 'GitHub or LinkedIn', 'Where can we see your portfolio?'].map(label => ({ label, category: 'answer' as const, value: 'mina-b' })),
+    { label: 'GitHub username', category: 'experience', value: 'mina-b' }, { label: 'Do you have a personal website?', category: 'answer', value: 'mina.example' }, { label: 'Do you have a personal website?', category: 'answer', value: 'Yes, mina.example' },
   ), []);
   assert.deepEqual(shared({ label: 'Full name', category: 'identity', value: 'Mina von Winter' }, { label: 'Forecast', category: 'experience', value: 'winter sales von 2023 by MINA WINTER, Mina and Winter' }), [['Forecast', 'winter sales von 2023 by [removed] [removed], [removed] and [removed]']]);
 });

@@ -11,7 +11,7 @@ import { Dialog, focusSoon, Notice } from './Primitives.tsx';
 const limits = [
   { key: 'matchesPerDay', label: 'Jobs to check per day', max: 100, min: 0, help: 'Each check uses your ChatGPT plan.' },
   { key: 'draftsPerDay', label: 'Jobs to write documents for per day', max: 10, min: 0, help: 'Karva writes these by itself for the best jobs. 0 turns it off.' },
-  { key: 'maxAgeDays', label: 'Oldest job in days', max: 60, min: 1, help: 'Karva skips older postings.' },
+  { key: 'maxAgeDays', label: 'Oldest job in days', max: 60, min: 1, help: 'For job sites. Jobs on a company’s own career page stay longer, because the page lists only open jobs.' },
 ] as const;
 const sources = [['arbeitnow', 'Arbeitnow'], ['himalayas', 'Himalayas (remote jobs)'], ['adzuna', 'Adzuna'], ['companies', 'Company career pages']] as const;
 

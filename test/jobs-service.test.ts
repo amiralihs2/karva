@@ -593,3 +593,84 @@ test('closing waits for a running token refresh, and a lock left by a crash is r
   assert.equal(await clearStaleLock(dir, () => true), true);
   assert.equal(await work(), 'done');
 });
+test('a closed job stays closed while its second address is online, and only a later posting is new', async t => {
+  const at = (date: Date) => Math.floor(date.getTime() / 1000), title = 'Working Student Data Engineering (m/f/d)', day = 86_400_000;
+  for (const stage of ['dismissed', 'rejected', 'withdrawn'] as const) {
+    const { jobs, search, site, clock } = await setup(t, { jobs: [posting('a', title, { created_at: at(new Date()) - 7200 }), posting('b', title)] });
+    const [{ id, alsoOn }] = (await search()).jobs;
+    assert.deepEqual(alsoOn.map(other => other.url), ['https://jobs.example.org/b']);
+    const closed = clock.now = new Date(clock.now.getTime() + 3 * day);
+    jobs.updateJob(id, { stage });
+    clock.now = new Date(closed.getTime() + 2 * day);
+    // The same address counts as known even with a new date; an unknown one from before the decision is no news either.
+    for (const listed of [posting('b', title), posting('b', title, { created_at: at(closed) + 3600 }), posting('c', title, { created_at: at(closed) - 3600 })]) {
+      site.jobs = [listed];
+      const { run, jobs: all, usedToday } = await search();
+      assert.deepEqual([run?.added, all.map(job => job.stage), usedToday.matches], [0, [stage], 0]);
+    }
+    site.jobs = [posting('d', title, { created_at: at(closed) + 3600 })];
+    assert.equal((await search()).run?.added, 1);
+  }
+});
+test('an application weeks after a wrong click gets its own date', async t => {
+  const { jobs, search, clock } = await setup(t);
+  const later = (minutes: number) => { clock.now = new Date(clock.now.getTime() + minutes * 60_000); };
+  const { id } = (await search()).jobs[0], first = jobs.updateJob(id, { stage: 'applied' }).appliedAt;
+  later(1); jobs.updateJob(id, { stage: 'saved' });
+  later(21 * 24 * 60); await jobs.requestDraft(id, {}); await jobs.settled();
+  assert.equal(jobs.detail(id).job.stage, 'preparing');
+  later(8);
+  const second = jobs.updateJob(id, { stage: 'applied' }).appliedAt;
+  assert.notEqual(second, first); assert.equal(second, clock.now.toISOString());
+  // Straight back from a later step is still a correction.
+  later(60); jobs.updateJob(id, { stage: 'interview' }); jobs.updateJob(id, { stage: 'saved' }); later(1);
+  assert.equal(jobs.updateJob(id, { stage: 'applied' }).appliedAt, second);
+});
+test('a pasted text survives moving the job back to new', async t => {
+  const { jobs, search, site, workspace, make } = await setup(t);
+  jobs.updateSettings({ matchesPerDay: 0 });
+  const { id } = (await search()).jobs[0], text = 'You know Python and SQL. German C1 is required for this position. '.repeat(3).trim();
+  jobs.addJob({ title: 'Working Student Data Engineering', company: 'Muster Daten', location: 'Berlin', url: '', description: text });
+  jobs.updateJob(id, { stage: 'dismissed' }); jobs.updateJob(id, { stage: 'new' });
+  assert.equal((await search()).jobs[0].stage, 'new');
+  site.jobs = [posting('two', 'Working Student Data Engineering (m/f/d)')];
+  await search();
+  assert.equal(jobs.detail(id).job.description, text);
+  assert.equal(make(workspace).detail(id).job.ownText, true);
+});
+test('an old check is announced for the next search only when that search will renew it', async t => {
+  const { jobs, search, site, clock, workspace } = await setup(t, { jobs: ['one', 'two', 'three', 'four'].map(slug => posting(slug, 'Working Student Data Engineering', { company_name: `Muster ${slug}` })) });
+  jobs.updateSettings({ draftsPerDay: 0 });
+  const { jobs: [fresh, , lost, kept] } = await search();
+  const old = () => jobs.snapshot().jobs.map(({ match }) => [match?.stale, match?.recheck]);
+  assert.deepEqual(old(), Array(4).fill([false, false]));
+  clock.now = new Date(clock.now.getTime() + 9 * 86_400_000);
+  jobs.updateJob(kept.id, { stage: 'saved' });
+  jobs.store.saveJob({ ...jobs.store.job(fresh.id)!, lastSeenAt: clock.now.toISOString() });
+  jobs.store.saveJob({ ...jobs.store.job(lost.id)!, lastSeenAt: clock.now.toISOString(), title: 'Head of Sales', description: 'You lead our sales team.', trackIds: [] });
+  accept(workspace, withFact('Skills', { value: 'Python, SQL, Excel' }));
+  assert.deepEqual(old(), [[true, true], [true, false], [true, false], [true, true]]);
+  site.jobs = [];
+  const { run } = await search();
+  assert.equal(run?.matched, 2);
+  assert.deepEqual(old(), [[false, false], [true, false], [true, false], [false, false]]);
+});
+test('a stop of ChatGPT is forgotten after the next answer, a new sign-in or a CV reading, not after another failure', async t => {
+  let status = 403;
+  const { jobs, search, workspace, make } = await setup(t, { reply: () => { if (status) throw new Error(`ChatGPT inference failed (HTTP ${status}).`); } });
+  const shown = () => { const { run } = jobs.snapshot(); return [run!.aiStopped, ...run!.notes].filter(text => /Reconnect it/.test(text ?? '')).length; };
+  const { id } = (await search()).jobs[0];
+  assert.equal(shown(), 2);
+  await jobs.requestMatch(id); await jobs.settled();
+  assert.equal(shown(), 2);
+  status = 0; await jobs.requestMatch(id); await jobs.settled();
+  assert.equal(shown(), 0);
+  status = 403; await search(); assert.equal(shown(), 2);
+  workspace.signIns++; assert.equal(shown(), 0);
+  assert.equal(make(workspace).snapshot().run?.aiStopped, undefined);
+  // Refused again after that sign-in: the message is back.
+  await search(); assert.deepEqual([shown(), shown()], [2, 2]);
+  const read = (createdAt: string) => workspace.database.saveRun({ id: randomUUID(), documentId: workspace.database.document()!.id, status: 'completed', stage: 'ready', model: 'test-model', createdAt, events: [] });
+  read('2020-01-01T00:00:00.000Z'); assert.equal(shown(), 2);
+  read('2099-01-01T00:00:00.000Z'); assert.equal(shown(), 0);
+});

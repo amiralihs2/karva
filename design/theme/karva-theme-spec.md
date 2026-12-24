@@ -42,6 +42,7 @@ This **replaces** the earlier warm-beige theme (`karva-theme.html`), which felt 
   --surface-2: #F1F5F6;      /* subtle fills inside cards */
   --surface-hover: #E9EFF1;
   --segment: #E8EEF0;        /* segmented-control track */
+  --segment-active: var(--surface);  /* active item on the track */
   --border: rgba(20, 32, 42, .09);
   --border-strong: rgba(20, 32, 42, .16);
   --text: #14202A;
@@ -89,7 +90,7 @@ This **replaces** the earlier warm-beige theme (`karva-theme.html`), which felt 
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { /* same values as below */ } }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0E171C; --surface: #15222A; --surface-2: #1A2A33; --surface-hover: #20323C; --segment: #182630;
+  --bg: #0E171C; --surface: #15222A; --surface-2: #1A2A33; --surface-hover: #20323C; --segment: #182630; --segment-active: #2B414D;  /* --surface would be invisible on the dark track */
   --border: rgba(255, 255, 255, .08); --border-strong: rgba(255, 255, 255, .16);
   --text: #E8EEF0; --text-2: #A7B6BD; --text-3: #8A9BA3;
   --primary: #E8EEF0; --primary-hover: #FFFFFF; --on-primary: #0E171C;
@@ -132,7 +133,7 @@ This **replaces** the earlier warm-beige theme (`karva-theme.html`), which felt 
 ### Top bar
 - Sticky, 60px, translucent: `background: color-mix(in srgb, var(--bg) 72%, transparent)` + `backdrop-filter: saturate(180%) blur(12px)`, bottom hairline.
 - Brand: 26px logo mark (yellow→orange gradient `var(--logo-a) → var(--logo-b)`, `--r-sm`, white "K" 14/700) + "Karva" 16/600 −0.02em + "کاروا" Vazirmatn 13 `--text-3`.
-- **Navigation = segmented control:** track `--segment`, padding 4px, radius 12px; items 13/500 `--text-2`, padding 6px 12px, `--r-sm`; active item `--surface` + `--shadow-xs` + `--text`. Hidden below 900px (use a menu there).
+- **Navigation = segmented control:** track `--segment`, padding 4px, radius 12px; items 13/500 `--text-2`, padding 6px 12px, `--r-sm`; active item `--segment-active` + `--shadow-xs` + `--text`. Hidden below 900px (use a menu there).
 - Right side: theme toggle (icon button) and ChatGPT status (ghost small button: 8px dot with a 3px soft ring + "ChatGPT" + chevron → popover with account, usage this week, Disconnect). Dot colour = state (green connected, amber attention, red disconnected).
 
 ### Page header

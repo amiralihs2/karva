@@ -57,10 +57,13 @@ export type Job = {
   /** 0–100 from the keyword filter; decides which postings the matcher reads first. */
   relevance: number;
   match?: Match; matchError?: string;
+  /** The user pasted the text, so a source may not replace it. */
+  ownText?: boolean;
   stage: Stage; notes: string; nextAction: string; nextActionAt?: string; appliedAt?: string; history: JobEvent[];
 };
 export type JobSummary = Omit<Job, 'description' | 'match' | 'history'> & {
-  match?: Pick<Match, 'score' | 'verdict' | 'summary'> & { stale: boolean; gaps: number }; draft?: { id: string; approved: boolean; issues: number };
+  /** recheck: the check is old and the next search makes a new one, as far as the daily limit allows. */
+  match?: Pick<Match, 'score' | 'verdict' | 'summary'> & { stale: boolean; recheck?: boolean; gaps: number }; draft?: { id: string; approved: boolean; issues: number };
 };
 
 export const languages = ['English', 'German'] as const;
@@ -135,7 +138,7 @@ export type SearchRun = {
   startedAt: string; finishedAt?: string; sources: SourceReport[]; found: number; added: number; matched: number; drafted: number; leads: number;
   /** Plain sentences for the user: what was skipped or could not run, and why. */
   notes: string[]; error?: string;
-  /** Why ChatGPT stopped before all work was done; shown openly, not only in the notes. */
+  /** Why ChatGPT stopped before all work was done; shown openly, not only in the notes, until ChatGPT answers again or the user reconnects it. */
   aiStopped?: string;
 };
 export type JobsSnapshot = {

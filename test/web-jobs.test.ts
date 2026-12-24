@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { Fact, SearchTrack } from '../src/domain.ts';
 import type { DraftIssue, JobSummary, SearchRun } from '../src/jobs/types.ts';
-import { ago, clearForm, contactDetails, dayOf, dueJobs, dueState, hasApplied, hasOldChecks, hasTyped, jobAge, leftOut, nextDate, placeIssues, runNotes, runResult, scoutShares, searchJobs, searchLinks, showForm, webUrl, type JobForms } from '../web/jobs.ts';
+import { ago, clearForm, contactDetails, dayOf, dueJobs, dueState, hasApplied, hasOldChecks, hasTyped, jobAge, leftOut, nextDate, placeIssues, runNotes, runResult, scoutShares, searchJobs, searchLinks, showForm, textCheck, webUrl, type JobForms } from '../web/jobs.ts';
 import { afterSave } from '../web/useJobs.ts';
 
 const now = new Date('2026-12-24T12:00:00Z');
 const job = (id: string, extra: Partial<JobSummary> = {}): JobSummary => ({ id, key: id, source: 'arbeitnow', sourceId: id, url: `https://jobs.example.org/${id}`, title: 'Working Student Data', company: 'Kiesel Labs', location: 'Berlin', remote: false, foundAt: '2026-12-24T09:00:00Z', lastSeenAt: '2026-12-24T09:00:00Z', alsoOn: [], trackIds: ['a'], relevance: 50, stage: 'new', notes: '', nextAction: '', ...extra });
-const match = (score: number, verdict: 'apply' | 'maybe' | 'skip') => ({ score, verdict, summary: '', stale: false, gaps: 0 });
+const match = (score: number, verdict: 'apply' | 'maybe' | 'skip') => ({ score, verdict, summary: '', stale: false, recheck: false, gaps: 0 });
 const fact = (label: string, value: string, extra: Partial<Fact> = {}): Fact => ({ id: crypto.randomUUID(), label, category: 'identity', value, originalValue: value, evidence: value, evidenceValid: true, origin: 'cv', status: 'accepted', ...extra });
 const track = (extra: Partial<SearchTrack> = {}): SearchTrack => ({ id: crypto.randomUUID(), title: 'Data science', titleDe: 'Datenanalyse', keywords: ['Python'], reason: 'x', evidenceFactIds: [], enabled: true, locations: ['Germany'], languages: ['German'], employmentTypes: ['Job', 'Working student'], ...extra });
 
@@ -42,8 +43,9 @@ test('closed applications have no due date and an earlier stage is not applied',
 
 test('old checks are announced only for jobs Karva checks again', () => {
   const old = { ...match(90, 'apply'), stale: true };
-  assert.equal(hasOldChecks([job('a', { match: match(90, 'apply') }), job('b', { match: old, stage: 'applied' }), job('c', { match: old, stage: 'dismissed' })]), false);
-  assert.equal(hasOldChecks([job('a', { match: old, stage: 'saved' })]), true);
+  // Stale but not checked again: the posting is offline, or its track was removed.
+  assert.equal(hasOldChecks([job('a'), job('b', { match: match(90, 'apply') }), job('offline', { match: old }), job('no-track', { match: old, trackIds: [] })]), false);
+  assert.equal(hasOldChecks([job('offline', { match: old }), job('a', { match: { ...old, recheck: true } })]), true);
 });
 
 test('many requirements without a quote make the result uncertain', () => {
@@ -105,6 +107,25 @@ test('a finished search is one short sentence', () => {
   const offline = { ...run, notes: ['ChatGPT is not connected, so Karva did not check the jobs.'] };
   assert.deepEqual([runNotes(offline).notes.length, runNotes(offline, false).notes.length], [1, 0]);
   assert.equal(runNotes({ ...run, sources: [], notes: ['All job sources are switched off.'] }).nothingRead, true);
+});
+
+test('no screen promises that every invention is caught', () => {
+  assert.match(textCheck, /can miss things\. Read it before you approve/);
+  for (const file of ['components/Documents.tsx', 'features/WritingPage.tsx']) {
+    const text = readFileSync(new URL(`../web/${file}`, import.meta.url), 'utf8');
+    assert.ok(text.includes('textCheck}'), file);
+    assert.doesNotMatch(text, /checks every sentence|every sentence is still checked|can’t make Karva invent|using only facts/, file);
+  }
+});
+
+test('the age limit says that career pages are an exception', () => {
+  assert.match(readFileSync(new URL('../web/components/JobSettings.tsx', import.meta.url), 'utf8'), /key: 'maxAgeDays'.*For job sites\. Jobs on a company’s own career page stay longer/);
+});
+
+test('the theme spec and the stylesheet agree on the active navigation item', () => {
+  const values = (file: string) => new Set([...readFileSync(new URL(`../${file}`, import.meta.url), 'utf8').matchAll(/--segment-active: ([^;]+);/g)].map(([, value]) => value.toLowerCase()));
+  assert.deepEqual(values('design/theme/karva-theme-spec.md'), new Set(['var(--surface)', '#2b414d']));
+  assert.deepEqual(values('web/theme-tokens.css'), values('design/theme/karva-theme-spec.md'));
 });
 
 test('the texts say which profile data a web search uses', () => {

@@ -104,6 +104,8 @@ export class JobService {
   private readonly unwritable = new Set<string>();
   /** Scheduled searches in a row that reached no source, for example right after the computer woke up. */
   private offline = 0;
+  /** Sign-ins completed before ChatGPT last stopped a search; a later one makes that message outdated. */
+  private stoppedAfter = 0;
   constructor(private readonly workspace: WorkspaceService, private readonly options: JobServiceOptions = {}) {
     this.store = new JobStore(workspace.database.db);
     this.addStarters();
@@ -135,7 +137,26 @@ export class JobService {
     const credentials = await loadCredentials(this.workspace.dir);
     if (!credentials?.model) return undefined;
     const ask = (this.options.ask ?? (model => createAsk(model, this.workspace.store)))(credentials.model);
-    return { model: credentials.model, ask: options => bounded(options.signal, options.webSearch ? 4 * minute : 3 * minute, signal => ask({ ...options, signal })) };
+    return { model: credentials.model, ask: options => bounded(options.signal, options.webSearch ? 4 * minute : 3 * minute, async signal => {
+      // An answer asked for before ChatGPT stopped says nothing about now.
+      const stopped = this.lastRun()?.aiStopped, answer = await ask({ ...options, signal });
+      if (stopped) this.forgetStop();
+      return answer;
+    }) };
+  }
+  private lastRun() { return this.active?.state ?? this.store.lastRun(); }
+  /** ChatGPT works again, so the last search must not go on telling the user to reconnect or to wait. */
+  private forgetStop() {
+    const run = this.lastRun();
+    if (!run?.aiStopped) return;
+    run.notes = run.notes.filter(note => note !== run.aiStopped); delete run.aiStopped;
+    this.store.saveRun(run);
+  }
+  /** The user signed in again or had a CV read since the last search. */
+  private noticeReconnect() {
+    const { signIns, database } = this.workspace, run = this.lastRun(), read = run?.aiStopped && run.finishedAt ? database.latestRun() : undefined;
+    if (signIns > this.stoppedAfter || read?.status === 'completed' && read.createdAt > run!.finishedAt!) this.forgetStop();
+    this.stoppedAfter = signIns;
   }
 
   // Schedule
@@ -221,11 +242,12 @@ export class JobService {
     let stopped = false;
     /** One request to ChatGPT. A failure never fails the search; a reached limit or refused sign-in ends its AI part. */
     const attempt: Attempt = async work => {
+      const { signIns } = this.workspace;
       try { return { value: await work() }; }
       catch (error) {
         signal.throwIfAborted();
         const problem = `${aiProblem(error)}${limitReached(error) && this.store.settings().automatic ? ' Karva continues in the next search.' : ''}`;
-        if (turnedAway(error)) { stopped = true; run.aiStopped = problem; }
+        if (turnedAway(error)) { stopped = true; run.aiStopped = problem; this.stoppedAfter = signIns; }
         note(problem);
         return { error };
       }
@@ -312,7 +334,7 @@ export class JobService {
     const also = (): Job => posting.url === job.url || job.alsoOn.some(other => other.url === posting.url) ? seen : { ...seen, alsoOn: [...job.alsoOn, { source: posting.source, url: posting.url }].slice(-10) };
     if (posting.source !== job.source) return job.alsoOn.some(other => other.source === posting.source) ? seen : also();
     // Once a posting was checked or the user works with it, its text stays as it was then.
-    const untouched = !job.match && job.stage === 'new' && !this.store.drafts(job.id).length;
+    const untouched = !job.ownText && !job.match && job.stage === 'new' && !this.store.drafts(job.id).length;
     // The same job under a new number: an untouched one moves there, any other keeps its text and gains the new address.
     if (posting.sourceId !== job.sourceId && !(gone && untouched)) return also();
     return { ...seen, sourceId: posting.sourceId, url: posting.url, ...(untouched ? { description: posting.description, postedAt: posting.postedAt ?? job.postedAt } : {}) };
@@ -350,10 +372,11 @@ export class JobService {
     if (company?.enabled && this.store.settings().sources.companies && company.checkedAt && !company.error) return job.lastSeenAt >= company.checkedAt;
     return job.lastSeenAt >= new Date(this.now().getTime() - 7 * 24 * hour).toISOString();
   }
+  /** The next search checks this job, for the first time or again because the profile changed. */
+  private due(job: Job, scope: Scope) { return job.match?.profileKey !== scope.key && this.wanted(job, scope) && (job.stage !== 'new' || this.online(job)); }
   private async matchBatch({ run, ai, settings, signal, attempt, stopped, note, scope: current }: AiPart) {
     const tried = new Set<string>();
-    const waiting = (scope: Scope) => this.store.jobs().filter(job => this.wanted(job, scope) && (job.stage !== 'new' || this.online(job))
-      && job.match?.profileKey !== scope.key && !tried.has(job.id) && !this.working.has(job.id))
+    const waiting = (scope: Scope) => this.store.jobs().filter(job => this.due(job, scope) && !tried.has(job.id) && !this.working.has(job.id))
       // Failed ones go last, so one unreadable posting cannot use up every day's limit.
       .sort((a, b) => Number(!!a.matchError) - Number(!!b.matchError) || Number(b.stage !== 'new') - Number(a.stage !== 'new') || b.relevance - a.relevance || (b.postedAt ?? '').localeCompare(a.postedAt ?? ''));
     let failures = 0, scope = current();
@@ -459,15 +482,16 @@ export class JobService {
     const job = this.requireJob(id);
     if (job.stage === stage) return this.change(id, () => changes)!;
     // Moving back from a later step keeps the day of the application; applying again after more work gets a new one.
-    const applied = stage === 'applied' && (!job.appliedAt || !['interview', 'offer', 'rejected', 'withdrawn'].includes(job.stage));
+    const applied = stage === 'applied' && (!job.appliedAt || !afterApplying.includes(job.stage));
     // Straight back after a wrong click is a correction, not a second application.
-    const moved = job.history.findLast(entry => entry.message.startsWith('Moved to ')), corrected = job.appliedAt && moved && this.now().getTime() - Date.parse(moved.at) < 10 * minute;
+    const [before, last] = moves(job).slice(-2), corrected = job.appliedAt && last && this.now().getTime() - Date.parse(last.at) < 10 * minute
+      && (['applied', ...afterApplying] as Stage[]).some(from => before.message === movedTo(from));
     return this.store.transaction(() => {
       if (applied) {
         const sent = this.store.drafts(id).find(draft => draft.approvedAt);
         if (sent && !sent.submittedAt) this.store.saveDraft({ ...sent, submittedAt: this.stamp() });
       }
-      return this.change(id, () => ({ ...(applied && !corrected ? { appliedAt: this.stamp() } : {}), ...changes, stage }), `Moved to ${stageNames[stage]}.`)!;
+      return this.change(id, () => ({ ...(applied && !corrected ? { appliedAt: this.stamp() } : {}), ...changes, stage }), movedTo(stage))!;
     });
   }
   updateJob(id: string, input: unknown): Job {
@@ -489,7 +513,7 @@ export class JobService {
       if (replaced && this.working.has(known.id)) throw new AppError(409, 'Karva is working on this job right now. Add the text again in a moment.');
       if (pasted.url && pasted.url !== known.url && !known.alsoOn.some(other => other.url === pasted.url)) this.change(known.id, job => ({ alsoOn: [...job.alsoOn, { source, url: pasted.url }] }));
       // The pasted text is usually the complete one. The old check quotes the old text, so it goes too; drafts keep their own content.
-      if (replaced) this.change(known.id, () => ({ description: pasted.description, match: undefined, matchError: undefined }), 'You replaced the job text.');
+      if (replaced) this.change(known.id, () => ({ description: pasted.description, ownText: true, match: undefined, matchError: undefined }), 'You replaced the job text.');
       return ['new', 'dismissed'].includes(known.stage) ? this.moveTo(known.id, 'saved') : this.requireJob(known.id);
     }
     const scope = this.scope(), id = randomUUID();
@@ -634,18 +658,19 @@ export class JobService {
   // Views
 
   snapshot(): JobsSnapshot {
+    this.noticeReconnect();
     const key = profileKey(this.facts()), scope = this.scope(), settings = this.store.settings(), drafts = this.store.currentDrafts(), usage = this.store.usage(berlinDay(this.now()));
-    const jobs = this.store.jobs().map(({ description: _description, history: _history, match, ...job }): JobSummary => {
-      const draft = drafts.get(job.id);
+    const jobs = this.store.jobs().map((stored): JobSummary => {
+      const { description: _description, history: _history, match, ...job } = stored, draft = drafts.get(job.id);
       return {
         ...job,
-        ...(match ? { match: { score: match.score, verdict: match.verdict, summary: match.summary, stale: match.profileKey !== key, gaps: match.requirements.filter(item => item.status === 'gap').length } } : {}),
+        ...(match ? { match: { score: match.score, verdict: match.verdict, summary: match.summary, stale: match.profileKey !== key, recheck: typeof scope !== 'string' && this.due(stored, scope), gaps: match.requirements.filter(item => item.status === 'gap').length } } : {}),
         ...(draft ? { draft: { id: draft.id, approved: !!draft.approvedAt, issues: draft.issues.length } } : {}),
       };
     });
     const blocked = typeof scope === 'string' ? scope : undefined;
     return {
-      jobs, run: this.active?.state ?? this.store.lastRun(), settings, companies: this.store.companies.all(), leads: this.store.leads.all(), prompts: this.prompts(),
+      jobs, run: this.lastRun(), settings, companies: this.store.companies.all(), leads: this.store.leads.all(), prompts: this.prompts(),
       working: Object.fromEntries(this.working), usedToday: { matches: usage.matches, drafts: usage.drafts }, adzunaReady: !!this.options.adzuna, blocked,
       ...(settings.automatic && this.startedAt !== undefined && !blocked && !this.active ? { nextSearchAt: new Date(Math.max(this.nextSearch(), this.now().getTime())).toISOString() } : {}),
     };
@@ -699,13 +724,18 @@ function recheck(before: Pick<Draft, 'cvEdits' | 'letter' | 'issues'>, after: Te
   return [...check(false).filter(issue => always.has(id(issue)) || earlier.has(id(issue)) || unproven.has(issue.where)), ...keptFindings(before.issues, after.cvEdits, after.letter, before)];
 }
 
+const afterApplying: Stage[] = ['interview', 'offer', 'rejected', 'withdrawn'];
+const movedTo = (stage: Stage) => `Moved to ${stageNames[stage]}.`;
+const moves = (job: Job) => job.history.filter(entry => entry.message.startsWith('Moved to '));
 const addedByHand = (job: Job) => job.sourceId === job.id;
 /** No source answered at all, which is usually this computer's own connection. */
 const unreachable = (run: SearchRun) => run.status === 'failed' && run.sources.length > 0 && run.sources.every(source => source.status === 'failed');
 /** The same employer, title and city can still be a second opening: sites also list one job under several numbers, so the text or the time decides. */
 function anotherOpening(job: Job, posting: Posting, gone: boolean) {
   if (posting.source !== job.source || posting.sourceId === job.sourceId) return false;
-  if (gone) return ['dismissed', 'rejected', 'withdrawn'].includes(job.stage) && Date.parse(posting.postedAt ?? '') > Date.parse(job.postedAt ?? job.foundAt);
+  // Only a posting from after the user's decision is news; a second address of the closed job is not.
+  if (gone) return ['dismissed', 'rejected', 'withdrawn'].includes(job.stage) && ![job, ...job.alsoOn].some(known => known.url === posting.url)
+    && Date.parse(posting.postedAt ?? '') > Date.parse(moves(job).at(-1)?.at ?? job.postedAt ?? job.foundAt);
   const [left, right] = [job, posting].map(item => new Set(item.description.toLowerCase().match(/[\p{L}\p{N}]+/gu)));
   return [...left].filter(word => right.has(word)).length < 0.5 * Math.min(left.size, right.size);
 }

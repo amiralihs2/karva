@@ -82,7 +82,20 @@ function claimedByApplicant(sentence: string, index: number, company: string) {
   return mine >= 0 && mine > yours && !wish.test(text.slice(mine, index));
 }
 
-const climbing = /\b(?:working (?:on|towards?)|reach(?:ing)?|aim\w*|improving|arbeite\w* (?:ich )?(?:\w+ )?(?:auf|an|daran)|(?:auf|an) \S+ (?:hin)?arbeite\w*|erreichen|verbessere|courses?|\w*kurs)\b/i;
+const levelWords = '(?:(?:my|own|the|an?|level|niveau|next|certificate|fluent|reach(?:ing)?|get(?:ting)?|becom(?:e|ing)|speak(?:ing)?|to|it|at|of|in|from|[abc][12]|german|english|deutsch\\p{L}*|englisch\\p{L}*|language|skills?|mein\\p{L}*|ein\\p{L}*|das|de[nm]|nächste\\p{L}*|sprach\\p{L}*|derzeit|gerade|aktuell|currently|further|weiter|es|von)[ -]){0,6}';
+const levelCourse = '(?:[- ](?:level|niveau|german|english|language|deutsch|sprach))?[- ]?(?:course|class|exam|kurs|prüfung)', attending = '(?<!\\p{L})(?:tak(?:e|ing)|attend(?:ing)?|doing|enrolled|start\\p{L}*|currently|now|next|besuchen?|mache|belege|derzeit|gerade|aktuell|beginn\\p{L}*|nächste\\p{L}*)(?!\\p{L})';
+/** A level that is still a goal; "¤" stands for the level. "An C1 arbeite ich" is one, "auf C1-Niveau arbeite ich mit Kunden" is a claim. */
+const climbing = new RegExp([
+  `(?<!\\p{L})(?:working on|work(?:ing)? towards?|(?<!(?:able|managed) to |after |since |by |having )reach(?:ing)?|(?:aim\\p{L}*|goal|target|ziel) (?:for|at|is|to|ist)|(?:improv|verbesser)\\p{L}* ${levelWords}(?:to|towards?|auf|zu)|prepar\\p{L}+ for|arbeite\\p{L}* ${levelWords}(?:an|am)) ${levelWords}¤`,
+  `(?<!\\p{L})(?:arbeite\\p{L}* ${levelWords}auf ${levelWords}¤(?:(?![- ]?niveau)|.* hin(?!\\p{L}))|an ${levelWords}¤(?:[- ]?niveau)? arbeite|auf ${levelWords}¤(?: (?:hin)?arbeite|[- ]?niveau (?:hinarbeite|arbeite.* hin(?!\\p{L}))))`,
+  `¤(?:[- ]?niveau)?(?: (?:in|im|auf|deutsch|englisch|bald|bis|nächste\\p{L}*|jahr|sommer|winter|ende|20\\d\\d|zu)){0,6} erreichen(?!\\p{L})`, `${attending}.*¤${levelCourse}`, `¤${levelCourse}.*${attending}`,
+].join('|'), 'iu');
+const reached = /(?<!\p{L})(?:completed|finished|passed|took|reached|achieved|certified|abgeschlossen|absolviert\p{L}*|bestanden|erreicht|konnte)(?!\p{L})/iu, joined = /[,;:.](?=\s)|\s[–—-]\s|\s(?:and|und|but|aber|while|so)\s/i;
+/** Only the words around this level count, so "working on reports" elsewhere in the sentence excuses nothing. */
+function isGoal(sentence: string, index: number, level: string) {
+  const end = index + level.length, around = `${sentence.slice(Math.max(0, index - 160), index).split(joined).at(-1)}¤${sentence.slice(end, end + 100).split(joined)[0]}`;
+  return climbing.test(around) && !reached.test(around);
+}
 const aboutPosting = /\b(?:role|position|posting|job|vacancy|Stelle|Rolle|Ausschreibung)\b|\b(?:ask|requir|need|want|look(?:ing)? for|expect|list|request|verlang|forder|gefordert|such|erwart|wünsch|gewünscht|brauch|voraus|benötig)\w*/i;
 
 // ---- Numbers ----
@@ -118,7 +131,7 @@ function quantities(text: string): Quantity[] {
     found.push({ value: String(numberWords[match[1].toLowerCase()]), unit: units.find(([, pattern]) => pattern.test(noun[last]))?.[0] ?? '', index: match.index, quote: match[0].slice(0, match[0].indexOf(noun[last]) + noun[last].length) });
   }
   // In "from 18 to 11 percent" the sign after the second number belongs to both.
-  for (const match of text.matchAll(/(?<!\p{L})(?:(?:from|between|von|zwischen)\s+(\d+(?:[.,]\d+)?)\s*(?:to|and|auf|bis|und)|(\d+(?:[.,]\d+)?)\s*[–—-])\s*\d+(?:[.,]\d+)?\s?(?:%|percent\b|per cent\b|prozent)/giu)) {
+  for (const match of text.matchAll(/(?<![\p{L}\p{N}])(?:(?:from|between|von|zwischen)\s+(\d+(?:[.,]\d+)?)\s*(?:to|and|auf|bis|und)|(\d+(?:[.,]\d+)?)\s*[–—-])\s*\d+(?:[.,]\d+)?\s?(?:%|percent\b|per cent\b|prozent)/giu)) {
     const at = match.index + match[0].search(/\d/), first = found.find(item => item.index === at);
     if (first && !first.unit) first.unit = '%';
   }
@@ -175,8 +188,8 @@ const people = '(?:teams?|people|staff|budgets?|departments?|divisions?|groups?|
 /** Words that raise a role, with the words of a source that support them. */
 const upgrades: { pattern: RegExp; proof: RegExp; problem: string }[] = [
   {
-    pattern: new RegExp(`(?<!\\p{L})(?:(?<!(?:was|were|been|is|are|being) )(?:led|supervised|headed)(?! (?:to|by|me|us)(?!\\p{L}))|I (?:currently |also )?lead(?! to)|managed(?= (?:\\p{L}+ ){0,3}${people}(?!\\p{L}))|(?:responsible for|in charge of|verantwortlich für)(?= (?:\\p{L}+ ){0,3}${people}(?!\\p{L}))|geleitet|leitete|leite(?![^.;]* (?:ab|her|weiter)(?!\\p{L}))|(?:[Tt]eam|[Aa]bteilung|[Gg]ruppe)(?: \\p{L}+){0,3} geführt|verantwortete?t?)(?!\\p{L})|^\\W*(?:Leading|Head of|Leitung (?=de[sr]|eine[rs]|von))(?!\\p{L})`, 'giu'),
-    proof: /(?<!\p{L})(?:led|lead(?:ing|er|ership)?|head(?:ed|ing)?|manag(?:ed?|es|ing|ement|er)|supervis\p{L}+|responsib\p{L}+|in charge|geleitet|leit(?:e|ete|eten|ung|end)|(?:team|projekt|abteilungs|gruppen)leit\p{L}+|geführt|führ(?:te|ung)|verantwort\p{L}+)(?!\p{L})/iu, problem: 'says more than the profile facts behind this text',
+    pattern: new RegExp(`(?<!\\p{L})(?:(?<!(?:was|were|been|is|are|being) )(?:led|supervised|headed)(?! (?:to|by|me|us)(?!\\p{L}))|I (?:currently |also )?lead(?! to)|managed(?= (?:\\p{L}+ ){0,3}${people}(?!\\p{L}))|(?:responsible for|in charge of|verantwortlich für)(?= (?:\\p{L}+ ){0,3}${people}(?!\\p{L}))|geleitet|leitete|(?:(?<!who )(?:was|am|became)|(?<!\\p{L})as) (?:the |an? )?(?:head|director|leader) of|directed(?= (?:the|an?|our|its) (?:\\p{L}+ ){0,2}${people}(?!\\p{L}))|(?:war|bin|als) (?:ich )?(?:die |der )?\\p{L}*leiter(?:in)?|leite(?![^.;]* (?:ab|her|weiter)(?!\\p{L}))|(?:[Tt]eam|[Aa]bteilung|[Gg]ruppe)(?: \\p{L}+){0,3} geführt|verantwortete?t?)(?!\\p{L})|^\\W*(?:Leading|Head of|Leitung (?=de[sr]|eine[rs]|von))(?!\\p{L})`, 'giu'),
+    proof: /(?<!\p{L})(?:led|lead(?:ing|er|ership)?|head(?:ed|ing)?|manag(?:ed?|es|ing|ement|er)|supervis\p{L}+|responsib\p{L}+|in charge|direct(?:ed|or|ing)|geleitet|\p{L}*leiter\p{L}*|leit(?:e|ete|eten|ung|end)|(?:team|projekt|abteilungs|gruppen)leit\p{L}+|geführt|führ(?:te|ung)|verantwort\p{L}+)(?!\p{L})/iu, problem: 'says more than the profile facts behind this text',
   },
   {
     pattern: /(?<!\p{L})(?:won(?!['’]t)|(?:was|were|been) awarded|(?:wurde|worden|bin)(?= [^.;]{0,60}ausgezeichnet(?!\p{L}))|(?:Preis|Wettbewerb|Hackathon|Auszeichnung|Award)\p{L}*(?= [^.;]{0,40}(?:gewonnen|erhalten)))(?!\p{L})/giu,
@@ -215,7 +228,9 @@ const companyCore = (company: string) => company.replace(new RegExp(`[,\\s]*(?<!
 
 /** German writes every noun with a capital letter, so only a word right after "bei" counts, and only without the form of a normal noun. */
 const germanEmployer = /(?<!\p{L})[Bb]ei(?:m| der| dem| den)? ((?:Deutsche|Bayerische|Technische|Österreichische|Schweizer|Erste|Neue|Nord\p{Ll}+|Süd\p{Ll}+)[nrs]? \p{Lu}[\p{L}-]+|(?<=ei )\p{Lu}[\p{L}\p{N}&-]*(?: \p{Lu}[\p{L}\p{N}&-]*){0,2})/gu;
-const plainNoun = /(?:en|ern|eln|ung|keit|heit|ion|arbeit|schaft|tät|ment|ing|se|nis|tum|ik)$|^(?:Ihr\p{L}*|Sie|Frau|Herrn?|Prof|Dr|Bedarf|Interesse|Beginn|Start|Ende|Abgabe|Projekt\p{L}*|Kund\p{L}*|Team\p{L}*|Einsatz|Umgang|Aufbau|Entwurf|Betrieb|Verkauf|Einkauf|Kontakt|Rückfragen?|Export|Import|Support|Problem\p{L}*|Zeitdruck|Stress|Tests?|Reviews?|Workshops?|Meetings?|Events?|Reports?|Dashboards?|Releases?|Audits?)$/u;
+const plainNoun = /(?:en|ern|eln|ung|keit|heit|ion|arbeit|schaft|tät|ment|ing|se|nis|tum|ik|[Pp]flege|[Ss]uche|[Ff]rage|gabe|nahme|[Aa]nalyse|[Rr]echerche|[Kk]ontrolle|[Hh]ilfe|schluss|[Mm]odell|ur|(?<!Vatten)[Ff]all|[Zz]ug|[Pp]lan|[Ll]auf|[Tt]est|[Kk]auf|[Bb]au|satz|trag|gang|[Ww]echsel|[Pp]rozess|[Bb]ericht|[Ss]ervice|[Tt]ransfer)$|^(?:Ihr\p{L}*|Sie|Frau|Herrn?|Prof|Dr|Bedarf|Interesse|Beginn|Start|Ende|Abgabe|Projekt\p{L}*|Kund\p{L}*|Team\p{L}*|Einsatz|Umgang|Aufbau|Entwurf|Betrieb|Verkauf|Einkauf|Kontakt|Rückfragen?|Export|Import|Support|Problem\p{L}*|Zeitdruck|Stress|Tests?|Reviews?|Workshops?|Meetings?|Events?|Reports?|Dashboards?|Releases?|Audits?)$/u;
+/** "Unterstützung bei Kundentagen" is standard CV wording, so an unknown word there is only a question to the user. */
+const helping = /(?<!\p{L})(?:unterstütz\p{L}*|\p{L}{0,20}hilfe|helfe\p{L}*|half\p{L}*|geholfen|mitarbeit|mitwirkung|mitgewirkt)(?: \p{L}+){0,3} $/iu;
 const closingWords = new Set(('kind best warm warmest regards wishes sincerely yours faithfully truly respectfully thank you many thanks with and mit freundlichen freundliche freundlichem grüßen grüßen grüsse grüße gruß gruss herzliche herzlichen beste besten viele vielen dank und aus nach').split(' '));
 /** For statements that may well be true but need the user, not a repair. */
 export const unconfirmed = 'Your profile does not say this. Check that it is true.';
@@ -270,7 +285,7 @@ export function checkDraft(options: { cvEdits: CvEdit[]; letter: Draft['letter']
       for (const { language, level, exact, rank, index, quote } of languageLevels(part.text)) {
         // "German C1 and English C1 let me …" has no "I" before it; "C1 is required" is about the job.
         if (!claims(index) && !(language && exact && !aboutPosting.test(part.text) && !wish.test(part.text))) continue;
-        if (!inCv && climbing.test(part.text)) continue;
+        if (!inCv && isGoal(part.text, index, level)) continue;
         const same = [...profileLevels, ...languageLevels(original ?? '')].filter(item => !language || item.language === language);
         if (exact ? same.some(item => item.exact && item.level.toLowerCase() === level.toLowerCase()) : same.some(item => item.rank >= rank)) continue;
         // "proficient in Python" is no language level.
@@ -301,7 +316,7 @@ export function checkDraft(options: { cvEdits: CvEdit[]; letter: Draft['letter']
       }
       const names = new Map<string, number>();
       for (const match of part.text.matchAll(shaped)) if (!/In(?:nen)?$/.test(match[0])) names.set(match[0], match.index);
-      for (const match of part.text.matchAll(new RegExp(`(?:\\p{Lu}[\\p{L}\\p{N}&-]*\\s){1,3}${legalForm}(?!\\p{L})`, 'gu'))) names.set(match[0], match.index);
+      for (const match of part.text.matchAll(new RegExp(`(?:\\p{Lu}[\\p{L}\\p{N}&-]{0,40}\\s){1,3}${legalForm}(?!\\p{L})`, 'gu'))) names.set(match[0], match.index);
       const add = (pattern: RegExp) => { for (const match of part.text.matchAll(pattern)) names.set((match[1] ?? match[0]).replace(/['’]s$/, ''), match.index); };
       add(/(?<!\p{L})[Ee]x-(\p{Lu}\p{L}+)/gu);
       if (german) { for (const match of part.text.matchAll(germanEmployer)) if (!match[1].split(' ').some((word, at) => plainNoun.test(word) && !(at === 0 && match[1].includes(' ')))) names.set(match[1], match.index); }
@@ -324,7 +339,7 @@ export function checkDraft(options: { cvEdits: CvEdit[]; letter: Draft['letter']
           if (new RegExp(`^(?:${shaped.source.replace(/^\(\?<!.*?\)/, '')})$`, 'u').test(name) && claims(index) && /\b(?:used?|using|experience (?:with|in)|skills? in|knowledge of|worked with|built with|genutzt|Erfahrung(?:en)? (?:mit|in)|Kenntnisse in|gearbeitet)\b/.test(part.text)) report(where, name, `The posting mentions ${name}, but it is not in your profile. Do not present it as your own experience.`);
           continue;
         }
-        report(where, name, inCv ? `“${name}” is not in your profile. Check it or remove it.` : `“${name}” is not in your profile and not in the posting. Check that this name is right.`);
+        report(where, name, german && !name.includes(' ') && /^bei /i.test(part.text.slice(index)) && helping.test(part.text.slice(Math.max(0, index - 80), index)) ? unconfirmed : inCv ? `“${name}” is not in your profile. Check it or remove it.` : `“${name}” is not in your profile and not in the posting. Check that this name is right.`);
       }
     }
     // Seven words in a row are a copy, not a coincidence.

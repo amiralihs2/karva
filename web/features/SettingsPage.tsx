@@ -61,7 +61,7 @@ export function SettingsPage({ controller, updates, jobs }: { controller: Worksp
       <div className="card">{[
         { icon: LockKeyhole, title: 'Stored on this computer', text: 'Karva keeps your CV, profile, jobs and documents here.' },
         { icon: Send, title: 'Sent to your ChatGPT account', text: `ChatGPT gets the text of your CV when you start an analysis and when Karva writes documents. To check a job, it gets the posting and your accepted facts, without your name and contact data. ${scoutShares}` },
-        { icon: Check, title: 'You approve every fact', text: 'Job checks and documents use only facts you accepted.' },
+        { icon: Check, title: 'You approve every fact', text: 'Job checks and documents are based on the facts you accepted.' },
         { icon: UserCheck, title: 'You send every application', text: 'Karva never applies for you and never writes to a company.' },
         { icon: PenLine, title: 'Your old cover letter is only a style guide', text: 'Karva never takes facts about you from it.' },
       ].map(({ icon: Icon, title, text }) => <div className="note" key={title}><span className="tile"><Icon /></span><div><h3>{title}</h3><p>{text}</p></div></div>)}</div></section>

@@ -11,7 +11,11 @@ const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const hidden = '[removed]';
 // Only a label that is nothing but a contact field; "GitHub traffic dashboard" and "Website analytics" are work.
-const contactLabel = /^(?:my |your |personal |private |home |postal |current |mobile |public )*(?:e-?mail|phone|telephone|telefon(?:nummer)?|mobile|handy(?:nummer)?|address|adresse|anschrift|wohnort|date of birth|birth ?(?:date|day|place)|geburts(?:datum|tag|ort)|linkedin|github|gitlab|xing|website|homepage|full name|first name|last name|surname|name|nachname|vorname|contact|kontakt)(?: (?:address|number|profile|page|url|link|account|name|details|data))?s?\W*$/i;
+const contactLabel = /^(?:my |your |personal |private |home |postal |current |mobile |public )*(?:e-?mail|phone|telephone|telefon(?:nummer)?|mobile|handy(?:nummer)?|address|adresse|anschrift|wohnort|date of birth|birth ?(?:date|day|place)|geburts(?:datum|tag|ort)|linkedin|github|gitlab|xing|website|homepage|full name|first name|last name|surname|name|nachname|vorname|contact|kontakt)(?: (?:address|number|profile|page|url|link|account|user ?name|name|handle|id|details|data)){0,2}s?\W*$/i;
+// "What is your GitHub username?" asks for contact data when the answer is one word; "your role in the website project" does not.
+const site = '(?:github|gitlab|linkedin|xing|website|webseite|homepage|portfolio)';
+const profileQuestion = new RegExp(`\\b(?:your|deine?|ihre?|personal|private|have an?|hast du eine?|haben sie eine?)(?: personal| own| private| public)* ${site}\\b|\\b${site}\\b.{0,12}\\b(?:${site}|user ?name|benutzername|handle|profile?|account|url|link|address|adresse)\\b`, 'i');
+const oneWord = (answer: string) => /^(?!\d+\W*$)\S+$/.test(answer.trim().replace(/^(?:yes|no|ja|nein)(?!\p{L})\W*/iu, ''));
 /** Questions whose answer is about the person and not about work. Permits and moving matter for a job, so they stay. */
 const privateTopic = /\b(?:date of birth|birth ?(?:date|day|place)|born|geburts\w*|geboren|how old|wie alt|nationalit\w*|staats(?:angehörig|bürger)\w*|citizenship|marital|married|familienstand|verheiratet|your children|ihre kinder|deine kinder)\b/i;
 const jobTopic = /\b(?:permit|visa|visum|arbeitserlaubnis|aufenthalt\w*|relocat\w*|umzug|umziehen)\b/i;
@@ -33,6 +37,7 @@ export function shareableFacts(facts: Fact[]) {
   const clean = (text: string) => { const plain = redactContact(text); return name ? plain.replace(name, hidden) : plain; };
   const empty = (text: string) => !/[\p{L}\p{N}]/u.test(text.replaceAll(hidden, ''));
   const work = (fact: Fact) => fact.category === 'skill' || !(contactLabel.test(fact.label.trim()) && (!['experience', 'education'].includes(fact.category) || !/\s/.test(fact.value.trim())))
+    && !(fact.category === 'answer' && profileQuestion.test(fact.label) && oneWord(fact.value))
     && !(fact.category === 'answer' && privateTopic.test(fact.label) && !jobTopic.test(fact.label));
   return accepted.filter(fact => fact.category !== 'identity' && work(fact))
     .map(fact => ({ id: fact.id, category: fact.category, label: clean(fact.label), value: clean(fact.value), fields: fact.fields?.map(field => ({ label: field.label, value: clean(field.value) })).filter(field => !empty(field.value)) }))

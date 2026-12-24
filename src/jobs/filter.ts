@@ -60,9 +60,9 @@ const statePlaces: Record<string, string> = {
   'berlin': 'berlin',
   'hamburg': 'hamburg',
   'bremen': 'bremen, bremerhaven',
-  'bayern|bavaria|by': 'muenchen|munich|munchen, nuernberg|nuremberg|nurnberg, augsburg, regensburg, ingolstadt, wuerzburg|wurzburg, fuerth|furth, erlangen, bamberg, bayreuth, landshut, passau, rosenheim, kempten, aschaffenburg, schweinfurt, neu ulm, hof, coburg, garching, unterfoehring, ismaning, ottobrunn, taufkirchen, oberpfaffenhofen, herzogenaurach, freising, unterschleissheim, amberg, ansbach, dachau, weiden, straubing, deggendorf, memmingen, friedrichshafen am see',
+  'bayern|bavaria|by': 'muenchen|munich|munchen, nuernberg|nuremberg|nurnberg, augsburg, regensburg, ingolstadt, wuerzburg|wurzburg, fuerth|furth, furth im wald, erlangen, bamberg, bayreuth, landshut, passau, rosenheim, kempten, aschaffenburg, schweinfurt, neu ulm, hof, coburg, garching, unterfoehring, ismaning, ottobrunn, taufkirchen, oberpfaffenhofen, herzogenaurach, freising, unterschleissheim, amberg, ansbach, dachau, weiden, straubing, deggendorf, memmingen, friedrichshafen am see',
   'baden wuerttemberg|baden wurttemberg|bw': 'stuttgart, karlsruhe, mannheim, freiburg|freiburg im breisgau, heidelberg, ulm, heilbronn, pforzheim, reutlingen, tuebingen|tubingen, esslingen, ludwigsburg, konstanz|constance, friedrichshafen, walldorf, sindelfingen, boeblingen|boblingen, aalen, offenburg, baden baden, ravensburg, villingen schwenningen, goeppingen, leonberg, weinheim, loerrach, singen, tuttlingen, sankt leon rot|st leon rot, bruchsal, biberach, oberkochen, weingarten, renningen, waiblingen',
-  'hessen|hesse|he': 'frankfurt|frankfurt am main, wiesbaden, darmstadt, kassel, offenbach, hanau, giessen, marburg, fulda, eschborn, bad homburg, ruesselsheim, wetzlar, langen, neu isenburg, oberursel, kronberg, bensheim',
+  'hessen|hesse|he': 'frankfurt|frankfurt am main, wiesbaden, darmstadt, kassel, offenbach, hanau, giessen, marburg, fulda, eschborn, bad homburg, ruesselsheim, wetzlar, langen, neu isenburg, oberursel, kronberg, bensheim, moerfelden walldorf|morfelden walldorf',
   'nordrhein westfalen|north rhine westphalia|northrhine westphalia|nrw|nw': 'koeln|cologne|koln, duesseldorf|dusseldorf, dortmund, essen, duisburg, bochum, wuppertal, bielefeld, bonn, muenster|munster, gelsenkirchen, moenchengladbach|monchengladbach, aachen, krefeld, oberhausen, hagen, hamm, leverkusen, paderborn, siegen, guetersloh|gutersloh, neuss, ratingen, solingen, muelheim, juelich|julich, bergisch gladbach, recklinghausen, bottrop, troisdorf, monheim, detmold, lemgo, iserlohn, dueren, meerbusch, verl, herford, minden',
   'niedersachsen|lower saxony|ni': 'hannover|hanover, braunschweig|brunswick, oldenburg, osnabrueck|osnabruck, wolfsburg, goettingen|gottingen, salzgitter, hildesheim, lueneburg, celle, emden, lingen, stade, wilhelmshaven, garbsen, peine',
   'sachsen|saxony|sn': 'leipzig, dresden, chemnitz, zwickau, goerlitz, freiberg, bautzen, plauen',
@@ -104,6 +104,8 @@ cardiff swansea southampton portsmouth brighton belfast nottingham sheffield liv
 hengelo zwolle apeldoorn dordrecht zoetermeer leeuwarden alkmaar amstelveen schiphol rijswijk hilversum venlo roermond heerlen ijsselstein aan~den aan~de saint~denis nanterre levallois~perret courbevoie boulogne~billancourt rouen reims angers dijon sur~seine
 aix~en~provence solothurn olten neuchatel frauenfeld schlieren dietikon kloten aarau nyon wetzikon`.split(/\s+/).map(name => name.replaceAll('~', ' ')));
 const foreignCodes = new Set('AL AK AZ AR CA CO CT FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC AT CH NL FR BE PL ES IT UK GB US PT IE DK SE NO FI CZ LU HU RO'.split(' '));
+/** Feeds write "Gräfelfing", "Graefelfing" and "Grafelfing". */
+const plainVowels = (text: string) => text.replace(/([aou])e/g, '$1');
 const has = (pattern: RegExp, text: string) => text.search(pattern) >= 0;
 
 type Part = { cities: string[]; states: string[]; germany: boolean; country: boolean; foreign: boolean; open: boolean; rest: string; town: string };
@@ -161,17 +163,30 @@ export function wantedTown(location: string): string | undefined {
   return towns.size && !states.size ? location.split(',')[0]!.trim() : undefined;
 }
 
+// Towns next to the large cities, mostly on their S-Bahn. Names that other regions share (Brühl, Stein, Sulzbach) are left out.
+const neighbours = ([
+  ['muenchen', 'parsdorf, vaterstetten, gilching, aschheim, garching, ismaning, unterfoehring, ottobrunn, neubiberg, taufkirchen, unterhaching, oberhaching, haar, feldkirchen, poing, gruenwald, pullach, planegg, martinsried, graefelfing, krailling, gauting, starnberg, wessling, oberpfaffenhofen, germering, puchheim, olching, fuerstenfeldbruck, dachau, karlsfeld, oberschleissheim, unterschleissheim, eching, neufahrn, hallbergmoos, freising'],
+  ['nuernberg, erlangen, fuerth', 'nuernberg, erlangen, fuerth, herzogenaurach, schwabach, zirndorf, oberasbach, cadolzburg, feucht, wendelstein, roethenbach, lauf an der pegnitz, eckental, forchheim'],
+  ['berlin', 'potsdam, schoenefeld, wildau, koenigs wusterhausen, gruenheide, hoppegarten, bernau, oranienburg, hennigsdorf, falkensee, teltow, kleinmachnow, stahnsdorf, grossbeeren, ludwigsfelde'],
+  ['hamburg', 'norderstedt, ahrensburg, barsbuettel, glinde, reinbek, wedel, schenefeld, pinneberg, halstenbek, quickborn, seevetal, buxtehude'],
+  ['frankfurt', 'eschborn, offenbach, bad homburg, oberursel, kronberg, schwalbach am taunus, hofheim am taunus, neu isenburg, dreieich, langen, moerfelden walldorf, kelsterbach, raunheim, ruesselsheim, bad vilbel, maintal, hanau'],
+  ['stuttgart', 'esslingen, ludwigsburg, kornwestheim, waiblingen, fellbach, ostfildern, filderstadt, leinfelden echterdingen, sindelfingen, boeblingen, leonberg, gerlingen, ditzingen, renningen, weissach'],
+  ['koeln', 'leverkusen, bergisch gladbach, huerth, frechen, pulheim, kerpen, erftstadt, wesseling, troisdorf, siegburg, niederkassel, roesrath, dormagen, monheim, langenfeld'],
+] as const).map(([cities, towns]) => ({ cities: cities.split(', '), known: towns.split(', '), other: anyOf(towns.split(', ').map(plainVowels)) }));
+/** Names from the list above are compared as a whole; others may carry a postcode or an addition. */
+const nextTo = (city: string, place: Place) => neighbours.some(({ cities, known, other }) => cities.includes(city) && (known.some(town => place.cities.has(town)) || [...place.towns].some(town => has(other, plainVowels(town)))));
+
 /** 0 when a wanted place fits, a small penalty when it may fit, undefined when it does not. */
 function placePenalty(track: SearchTrack, place: Place, posting: Posting) {
   const remote = posting.remote || /\bremote\b/i.test(posting.location);
-  // Only a posting that names no town can be in the wanted one; without any place at all nothing speaks for it.
+  // Only a posting that names no town, or one next door, can suit a wanted city; without any place at all nothing speaks for it.
   const unnamed = !place.cities.size && !place.towns.size;
   let possible = unnamed && !place.states.size && !!posting.location.trim();
   for (const location of track.locations) {
     const wanted = readPlace(location), text = fold(location);
     if (wanted.cities.size) {
       if ([...wanted.cities].some(city => place.cities.has(city))) return 0;
-      if (unnamed && [...wanted.cities].some(city => place.states.has(stateOf.get(city)!))) possible = true;
+      if ([...wanted.cities].some(city => unnamed ? place.states.has(stateOf.get(city)!) : nextTo(city, place))) possible = true;
     } else if (wanted.states.size) { if ([...wanted.states].some(state => place.states.has(state))) return 0; }
     else if (wanted.germany || wanted.open) return 0;
     else if (/\b(?:remote|home ?office)\b/.test(text)) { if (remote) return 0; }

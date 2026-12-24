@@ -56,8 +56,8 @@ const openStages: Stage[] = ['new', 'saved', 'preparing'], closedStages: Stage[]
 export const hasApplied = (stage: Stage) => !openStages.includes(stage) && stage !== 'dismissed';
 /** The date of the next step while there is still something to do for the job. */
 export const nextDate = (job: Pick<JobSummary, 'stage' | 'nextActionAt'>) => closedStages.includes(job.stage) ? undefined : job.nextActionAt;
-/** Karva checks only open jobs again, so an old result of a sent application needs no hint. */
-export const hasOldChecks = (jobs: Pick<JobSummary, 'stage' | 'match'>[]) => jobs.some(job => openStages.includes(job.stage) && job.match?.stale);
+/** The server knows which old results the next search renews. Offline jobs or jobs of a removed track keep the hint on their own page. */
+export const hasOldChecks = (jobs: Pick<JobSummary, 'match'>[]) => jobs.some(job => job.match?.recheck);
 /** Requirements without a quote in the posting are left out. From a third of them on, or three, the result needs a warning. */
 export function leftOut({ dropped = 0, requirements }: Pick<Match, 'dropped' | 'requirements'>) {
   return dropped ? { count: dropped, uncertain: dropped >= 3 || dropped * 3 >= dropped + requirements.length } : undefined;
@@ -79,6 +79,9 @@ export const isFresh = (job: Pick<JobSummary, 'stage' | 'foundAt'>, now = new Da
 export const newLeads = (count: number) => plural(count, 'new company or post', 'new companies and posts');
 /** Search words leave the computer, so every place that explains Scout says the same. */
 export const scoutShares = 'To find companies and posts, Scout lets ChatGPT search the web with your search tracks, field of study, skills and languages.';
+
+/** The check finds many invented claims, not all, so no text may promise more. */
+export const textCheck = 'Karva checks the text against your profile, but it can miss things. Read it before you approve.';
 
 export const pipelineSteps: PipelineStep[] = ['collect', 'filter', 'scout', 'match', 'write'];
 export function runResult(run: SearchRun) {

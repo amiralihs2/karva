@@ -242,9 +242,28 @@ test('adzuna: tracks for towns ask for these towns, all others for Germany', asy
     return net.urls.map((url) => new URL(url).searchParams);
   };
   const towns = await asked(['Nuremberg, Germany', 'Erlangen'], ['Kirchheim unter Teck']);
-  assert.deepEqual(towns.slice(0, 3).map((search) => [search.get('what'), search.get('where'), search.get('distance')]), [['Data Analyst', 'nürnberg', '20'], ['Data Analyst', 'erlangen', '20'], ['Data Analyst', 'Kirchheim unter Teck', '20']]);
+  for (const where of ['nürnberg', 'erlangen', 'Kirchheim unter Teck']) assert.ok(towns.some((search) => search.get('what') === 'Data Analyst' && search.get('where') === where && search.get('distance') === '20'), where);
   assert.ok(towns.length <= 8 && towns.some((search) => search.get('what') === 'Datenanalyst'));
   for (const other of ['Germany', 'Remote', 'Bayern']) assert.ok((await asked(['Berlin'], [other])).every((search) => !search.has('where')), other);
+});
+
+test('adzuna: every text and every town gets a turn within eight requests', async () => {
+  const asked = async (titles: string[], locations: string[], extra: Partial<SearchTrack> = {}) => {
+    const net = network(() => ({ body: { results: [] } }));
+    await collect({ settings: only({ adzuna: true }), tracks: titles.map((title) => track({ title, titleDe: '', locations, ...extra })), companies: [], signal: signal(), adzuna: { appId: 'a', appKey: 'b' }, fetch: net.transport });
+    return net.urls.map((url) => new URL(url).searchParams).map((search) => [search.get('what')!, search.get('where')] as const);
+  };
+  const titles = ['Data Science', 'Data Engineering', 'Business Intelligence'], cities = ['Berlin', 'Hamburg', 'Leipzig', 'Dresden', 'Bremen', 'Bonn', 'Essen', 'Kiel', 'Mainz'];
+  for (let tracks = 1; tracks <= 3; tracks++) for (let towns = 1; towns <= 8; towns++) for (const extra of [{}, { employmentTypes: ['Working student', 'Internship'] as SearchTrack['employmentTypes'] }]) {
+    const searches = await asked(titles.slice(0, tracks), cities.slice(0, towns), extra), name = `${tracks} tracks, ${towns} towns`;
+    assert.ok(searches.length <= 8 && new Set(searches.map(String)).size === searches.length, name);
+    for (const what of [...titles.slice(0, tracks), ...(extra.employmentTypes ? ['Werkstudent Data', 'Praktikum Data'] : [])]) assert.ok(searches.some((search) => search[0] === what), `${name}: ${what}`);
+    assert.equal(new Set(searches.map((search) => search[1])).size, towns, name);
+  }
+  const spread = await asked(titles, cities.slice(0, 4));
+  for (const title of titles) assert.ok(spread.filter((search) => search[0] === title).length >= 2, title);
+  const many = await asked(titles, cities);
+  assert.ok(titles.every((title) => many.some((search) => search[0] === title)) && many.every((search) => search[1] === null));
 });
 
 test('one failed source or company never stops the others', async () => {

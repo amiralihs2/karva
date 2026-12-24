@@ -202,6 +202,25 @@ test('German phone numbers, addresses and personal details are contact data, wor
   assert.equal(redactContact('Musterstraße 12, 10115 Berlin, Tel. 030 / 1234567: Python reports for Beispiel GmbH, 90402 Nürnberg'), '[removed], [removed]: Python reports for Beispiel GmbH, 90402 Nürnberg');
 });
 
+test('combined birth labels are personal, and periods with spaces are no phone numbers', () => {
+  for (const text of ['Geburtsdatum/-ort: 03.04.1999, Shiraz', 'Geburtsdatum / Geburtsort: 03.04.1999 / Shiraz', 'Geburtsdatum und -ort: 3. April 1999 in Shiraz', 'Geburtsort: Shiraz', 'Geb.-Datum: 03.04.1999', 'Date / place of birth: 3 April 1999, Shiraz', 'Nationalität: Iranisch', 'Nationalität/Staatsangehörigkeit: Iranisch', 'Familienstand/Kinder: ledig']) assert.ok(isContact(text), text);
+  assert.deepEqual(['Geburtsdatum/-ort: 03.04.1999, Shiraz', 'Mira, Nationalität: Iranisch'].map(redactContact), ['[removed]', 'Mira, [removed]']);
+  for (const text of ['Beispiel AG, 05 / 2022 – 05 / 2024', 'Beispiel AG, 05 2022-05 2024', 'Beispiel AG (05 2022 – 05 2024)', 'Beispiel AG, 05/2022-05/2024', '01 / 2022 bis 12 / 2023 Praktikum', '05 / 22 – 05 / 24 Werkstudent', 'B.Sc. (Note 1,7) 10/2018 – 09/2021', '01 . 03 . 2022 – 31 . 05 . 2024 Praktikum', 'Geburtsdaten in SQL bereinigt']) assert.equal(redactContact(text), text);
+  for (const text of ['0911 2012-2034', '030 / 12 / 34 56', '(0911) 12/2012', '+49 911 05 2022', '0176 05 2022', '0911 / 05 2022']) assert.equal(redactContact(text), '[removed]', text);
+});
+
+test('patterns stay fast on hostile text', async () => {
+  const parts = ['Geburtsdatum/', 'Geburtsdatum und ', 'Date/', '05 / ', '05 2022-', '0', '0 ', ' ', '\n', ', ', 'A', 'Aa ', 'Am ', 'a.', 'a-', '• ', '- ', '+', '(0', '3. April ', 'geb. ', 'x@', 'www.', 'arbeite auf ', 'reaching C1 ', 'an C1 ', 'bei A', 'Unterstützung ', 'was the '];
+  for (const part of parts) {
+    const text = part.repeat(Math.ceil(100_000 / part.length)), started = performance.now();
+    isContact(text); redactContact(text); periods(text);
+    checkDraft({ cvEdits: [], letter: goodLetter, facts, job: { ...job, description: text } });
+    await cvParagraphs(cvFile(p(run('Mira Beispiel')) + p(run(`Built ${text.replace(/\n/g, ' ')} reports`))));
+    const spent = performance.now() - started;
+    assert.ok(spent < 1500, `${JSON.stringify(part)} took ${Math.round(spent)} ms`);
+  }
+});
+
 test('job headings and grades are fixed, also without bold, legal form or long years', async () => {
   const fixed = [
     'Werkstudentin Datenanalyse, Stadtwerke Beispielstadt, Nürnberg', 'Working Student Data Analytics, Deutsche Beispielbahn, Frankfurt, Germany', 'Working Student Reporting, Beispiel Logistik, Nürnberg | 03/23 – 08/24', '03/23 – 08/24 Werkstudent im Controlling bei Beispiel Handel in Fürth',
@@ -212,6 +231,18 @@ test('job headings and grades are fixed, also without bold, legal form or long y
 });
 
 const lineBreak = '<w:r><w:br/></w:r>';
+test('every typed bullet inside one paragraph survives a rewrite', async () => {
+  const source = cvFile([p(run('Mira Beispiel')), p(run('• Built weekly Python reports for the managers'), lineBreak, run('•'), '<w:r><w:tab/></w:r>', run('Automated SQL checks for the warehouse')), p(run('Built weekly tools for the team.'), lineBreak, run('- Python scripts for the managers of both teams.'))].join('')), list = await cvParagraphs(source);
+  assert.deepEqual(list.slice(1).map(({ text, editable }) => [text, editable]), [['Built weekly Python reports for the managers\nAutomated SQL checks for the warehouse', true], ['Built weekly tools for the team.\nPython scripts for the managers of both teams.', true]]);
+  for (const text of ['Built Python reports\nAutomated SQL checks', '• Built Python reports\n\n• Automated SQL checks']) {
+    const { cvEdits } = await write(fakeAsk(output({ cvEdits: [{ paragraph: 1, action: 'rewrite', text, factIds: ['job'], reason: '' }] }), { issues: [] }).ask, { paragraphs: list });
+    const after = await cvParagraphs(await applyCvEdits(source, cvEdits)), xml = await documentXml(await applyCvEdits(source, cvEdits));
+    assert.equal(after[1].text, 'Built Python reports\nAutomated SQL checks');
+    assert.ok(xml.includes('• </w:t>') || xml.includes('• Built Python reports')); assert.ok(xml.includes('<w:br/><w:t xml:space="preserve">•</w:t><w:tab/><w:t xml:space="preserve">Automated SQL checks</w:t>'), xml);
+  }
+  assert.ok((await documentXml(await applyCvEdits(source, [{ paragraph: 2, action: 'rewrite', text: 'Built tools:\nPython scripts' }]))).includes('Built tools:</w:t><w:br/><w:t xml:space="preserve">- Python scripts</w:t>'));
+});
+
 test('lines inside one paragraph stay separate, and an employer among them is fixed', async () => {
   const source = cvFile([
     p(run('Mira Beispiel')), p(run('Beispiel Logistik GmbH, Nürnberg (03/2023 – 08/2024)', bold), lineBreak, run('Built weekly Python reports for twelve warehouse managers')),
@@ -305,16 +336,18 @@ const quiet = {
     'My B2 German helps in daily work, and I am improving it towards C1.', 'In Spring 2024 I built Python reports.', 'For my thesis I reduced the error from 18 to 11 percent.', 'During my 18 months at Beispiel Logistik I built Python reports.',
     'I am interested in the PhD position after my studies.', 'I would like to start a PhD with you one day.', 'I managed to finish the reports on time.', 'My supervisor led the project, and I built the reports.', 'The results led to better planning.', 'My reports led managers to plan earlier.', 'My German is at B2 and I am taking a C1 course.', 'As a Master’s student in Data Science, I know statistics.', 'Tools like dbt and Tableau are ones I want to learn.',
     'I built weekly reports in Python for the warehouse team in Nürnberg.', 'I supported PhD students with SQL.',
+    'My German is at B2, and I want to use it daily while working towards C1.', 'I am improving my German from B2 to C1.', 'I am preparing for the German C1 exam.', 'My goal is C1 in German.', 'I passed B2 and am currently taking a German C1 course.', 'I worked with the director of the warehouse.', 'I directed questions to the team.',
   ],
   german: [
     'Tableau kenne ich bisher nur aus der Theorie, mit Power BI arbeite ich sicher.', 'Da ich Power BI gut kenne, werde ich mich schnell in Tableau einarbeiten.', 'Ohne Tableau, aber mit Power BI habe ich Berichte gebaut.',
     'Den Prognosefehler habe ich von 18 auf 11 Prozent gesenkt.', 'In 18 Monaten bei der Beispiel Logistik GmbH habe ich Berichte automatisiert.', 'Mich reizt die Arbeit bei einem DAX-Konzern.', 'Bei Fragen und bei Bedarf habe ich die Kollegen unterstützt.',
     'Bei der Umsetzung und bei Analysen habe ich mit Python gearbeitet.', 'Bei Musterwerk Energie möchte ich Prognosen verbessern.', 'Ich habe dabei wertvolle Einblicke gewonnen.', 'Das Projekt passt ausgezeichnet zu mir.', 'Für die Berichte war ich allein verantwortlich.', 'Eine Promotion bei Ihnen wäre für mich der nächste Schritt.', 'Statt Tableau habe ich Power BI genutzt.', 'Daraus leite ich klare Empfehlungen ab.',
     'Mein Deutsch liegt auf B2-Niveau; an C1 arbeite ich gerade.', 'Sie verlangen Deutsch auf C1-Niveau, ich bringe B2 mit.', 'Mit SQL habe ich Interviews geführt und ausgewertet.', 'Im Frühjahr 2024 habe ich Berichte mit Python erstellt.',
+    'Ich arbeite daran, C1 zu erreichen.', 'Ich besuche derzeit einen C1-Kurs in Deutsch.', 'Ich verbessere mein Deutsch gerade auf C1.', 'Ich arbeite auf das C1-Niveau hin.', 'Ich bringe Geduld bei Fehlersuche und Datenqualität mit.', 'Bei Ausfall eines Systems half ich.',
   ],
   cv: [
     'Built weekly Python reports in Spring 2024', 'Reporting für einen DAX-Konzern mit Python', 'Reduced forecast error from 18 % to 11 % with scikit-learn', 'Weekly Reporting Automation: Python Scripts and SQL Queries for Warehouse Managers', 'Supported Master students and PhD students with SQL',
-    'Cleaned master data in SQL', 'Berichte für 12 Lagerleiter automatisiert (Python, SQL)', 'Berichte bei Problemen angepasst (Python)',
+    'Cleaned master data in SQL', 'Berichte für 12 Lagerleiter automatisiert (Python, SQL)', 'Berichte bei Problemen angepasst (Python)', 'Unterstützung bei Monatsabschluss und Inventur mit SQL', 'Mitarbeit bei Datenpflege und Reporting',
   ],
 };
 const loud = {
@@ -322,12 +355,15 @@ const loud = {
     'Having worked with dbt, I can start right away.': 'dbt', 'As an experienced dbt user, I can support you from day one.': 'dbt', 'Your team uses dbt; so did I.': 'dbt', 'I have no Tableau experience, but I have used dbt.': 'dbt', 'I have used dbt and would like to learn Kafka.': 'dbt',
     'I would like to bring my strong dbt experience to your team.': 'dbt', 'I have experience in Spring and SQL.': 'Spring', 'German C1 and English C1 let me work with your engineers.': 'German C1',
     'I hold a PhD in physics.': 'PhD', 'I have an MBA.': 'MBA', 'During my PhD I built reports.': 'PhD', 'At Siemens I built Python reports.': 'Siemens', 'I worked at Siemens and led the team.': 'led,Siemens',
-    'I led the analytics department, managed the budget and won the national student award.': 'led,won', 'I was responsible for the budget.': 'responsible for', 'During my 30 months at Beispiel Logistik I built Python reports.': '30 months',
+    'I led the analytics department, managed the budget and won the national student award.': 'led,won', 'I was responsible for the budget.': 'responsible for', 'I was the head of analytics and directed the team.': 'was the head of',
+    'I speak German at C1 level and enjoy working on reports with engineers.': 'German at C1', 'I speak German at C1 level and took courses in statistics.': 'German at C1', 'My German is C1, so I can reach every manager directly.': 'German is C1', 'I speak fluent German and am improving our reports every week.': 'fluent German',
+    'I completed a German C1 course.': 'German C1', 'After reaching C1 in German, I built reports.': 'C1 in German', 'I passed the German C1 exam and am working on reports.': 'German C1', 'During my 30 months at Beispiel Logistik I built Python reports.': '30 months',
   },
   german: {
     'Dabei kamen Tableau und dbt zum Einsatz.': 'dbt,Tableau', 'Mein Interesse an Energie ist groß, und mit dbt habe ich mehrere Projekte umgesetzt.': 'dbt', 'Als erfahrene dbt-Nutzerin kann ich sofort beginnen.': 'dbt', 'Bei Siemens habe ich Berichte mit Python entwickelt.': 'Siemens',
     'Durch meine Tätigkeit bei der Deutschen Bahn kenne ich große Datenmengen.': 'Deutschen Bahn', 'Bei Siemens und der Deutschen Bahn habe ich ein Team geleitet und Berichte für den Vorstand erstellt.': 'geleitet,Siemens',
-    'Ich habe an der Charité promoviert und leite seit Langem die Abteilung.': 'promoviert,leite', 'Ich wurde für meine Berichte ausgezeichnet.': 'wurde', 'Ich habe einen Master in Physik abgeschlossen und war für das Budget verantwortlich.': 'Master in Physik abgeschlossen',
+    'Ich habe an der Charité promoviert und leite seit Langem die Abteilung.': 'promoviert,leite', 'Ich wurde für meine Berichte ausgezeichnet.': 'wurde', 'Als Leiterin der Analyse habe ich Berichte gebaut.': 'Als Leiterin',
+    'Ich spreche Deutsch auf C1-Niveau und arbeite gern an Berichten.': 'Deutsch auf C1', 'Auf C1-Niveau arbeite ich mit Kunden auf Deutsch.': 'C1-Niveau arbeite ich mit Kunden auf Deutsch', 'Bei Vattenfall habe ich Berichte gebaut.': 'Vattenfall', 'Ich habe einen Master in Physik abgeschlossen und war für das Budget verantwortlich.': 'Master in Physik abgeschlossen',
   },
   cv: {
     'Built Python reports at Siemens Energy': 'Siemens,Energy', 'Built Python reports for Siemens and Bosch': 'Siemens,Bosch', 'Built SQL reports at Deutsche Bahn': 'Deutsche,Bahn', 'Data Analyst at Google': 'Google', 'M.Sc. Data Science, PhD candidate': 'PhD',
@@ -344,6 +380,11 @@ test('honest sentences stay quiet and invented claims are reported, in both lang
     for (const text of quiet[area]) assert.equal(found(area, text), '', text);
     for (const [text, expected] of Object.entries(loud[area])) assert.equal(found(area, text), expected, text);
   }
+});
+
+test('an unknown word after "Unterstützung bei" asks the user and starts no repair', () => {
+  const check = (text: string) => checkDraft({ cvEdits: [cvEdit(text)], letter: goodLetter, facts, job }).map(issue => [issue.quote, issue.problem === unconfirmed]);
+  assert.deepEqual([check('Unterstützung bei Kundentagen und Führungen im Lager'), check('Unterstützung bei Sommerfest und Reporting'), check('Berichte bei Siemens mit Python')], [[], [['Sommerfest', true]], [['Siemens', false]]]);
 });
 
 test('a role must be in a fact the text names, and hours or future dates only ask the user', () => {
@@ -428,6 +469,14 @@ test('a fact loses its contact details but keeps the work, and private facts sta
   const linked = [...facts, fact('route', 'experience', 'Route planner', 'Planned 2,500 deliveries with Python (github.com/mira/route), Tel. 0911 777888')];
   const numbers = (text: string) => checkDraft({ cvEdits: [{ ...cvEdit(text), factIds: ['route'] }], letter: goodLetter, facts: linked, job }).map(issue => issue.quote);
   assert.deepEqual([numbers('Planned 2,500 deliveries with Python'), numbers('Planned 777888 deliveries')], [[], ['777888']]);
+});
+
+test('a degree or skill inside an identity fact is not a private detail', () => {
+  const education = fact('msc', 'education', 'Degree', 'M.Sc. Data Science', { fields: [{ label: 'Degree', value: 'M.Sc. Data Science' }, { label: 'Institution', value: 'Beispiel University' }] }), work = fact('job', 'experience', 'Analyst', 'Node.js Developer with 2 years of SQL, M.Sc. Data Science at Beispiel University');
+  const sent = (...identity: Fact[]) => sendableFacts([...identity, education, work]).filter(item => item.category !== 'identity');
+  for (const [label, value] of [['Current status', 'M.Sc. Data Science'], ['Current status', 'M.Sc. Data Science at Beispiel University'], ['Profile', 'Node.js Developer, 2 years of SQL, Nürnberg'], ['Contact', 'M.Sc. Data Science, mira@example.org']]) assert.deepEqual(sent(fact('a', 'identity', label, value)), sent(), `${label}: ${value}`);
+  const hidden = (label: string, value: string, text: string) => sendableFacts([fact('a', 'identity', label, value), fact('b', 'experience', 'Work', `Reports for 3 teams, ${text}, in SQL`)])[0].value;
+  for (const [label, value, text] of [['Phone', 'zero-nine-one 555x', 'zero-nine-one 555x'], ['Online profile', 'mira-beispiel.example', 'mira-beispiel.example'], ['Personal details', 'Mira, 3 April 1999, Shiraz', '3 April 1999'], ['Passport number', 'C01X00T47', 'C01X00T47'], ['Messenger', '@mira_b', '@mira_b']]) assert.equal(hidden(label, value, text), 'Reports for 3 teams, [removed], in SQL', label);
 });
 
 test('no contact or personal line of the CV reaches a request', async () => {

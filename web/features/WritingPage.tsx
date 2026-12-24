@@ -3,6 +3,7 @@ import { ArrowLeft, Copy, Plus } from 'lucide-react';
 import type { PromptKind, WritingPrompt } from '../../src/jobs/types.ts';
 import { api } from '../api.ts';
 import { Dialog, focusSoon, Notice, PageIntro } from '../components/Primitives.tsx';
+import { textCheck } from '../jobs.ts';
 import { useUnsaved } from '../unsaved.ts';
 import type { JobsController } from '../useJobs.ts';
 import { JobsLoading, LoadProblem } from './JobsPage.tsx';
@@ -61,7 +62,7 @@ export function WritingPage({ jobs }: { jobs: JobsController }) {
   return <div className="page">
     <div className="job-header"><a className="link quiet" href="#/settings"><ArrowLeft />Settings</a><PageIntro title="Writing prompts">Tell Karva how your documents should sound and what to put first.</PageIntro></div>
     <LoadProblem jobs={jobs} />
-    <Notice>A prompt sets style and focus. It can’t make Karva invent things: every sentence is still checked against the facts you accepted.</Notice>
+    <Notice>A prompt sets style and focus, not facts. {textCheck}</Notice>
     {(['cv', 'letter'] as const).map(kind => <PromptList key={kind} kind={kind} prompts={snapshot.prompts.filter(prompt => prompt.kind === kind)} jobs={jobs} />)}
   </div>;
 }

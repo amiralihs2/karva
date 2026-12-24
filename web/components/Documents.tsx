@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Download, LoaderCircle, PenLine, Undo2 } from 'lucide-react';
 import type { Draft, DraftIssue, JobDetail, JobsSnapshot, Language, PromptKind } from '../../src/jobs/types.ts';
 import { api } from '../api.ts';
-import { counted, hasApplied, placeIssues } from '../jobs.ts';
+import { counted, hasApplied, placeIssues, textCheck } from '../jobs.ts';
 import { useEdit, type JobsController } from '../useJobs.ts';
 import { useUnsaved } from '../unsaved.ts';
 import { Dialog, focusSoon, Notice } from './Primitives.tsx';
@@ -100,7 +100,7 @@ function Editor({ draft, jobs, lock, stale, onSaved, onApprove, onDirty }: { dra
         <a className="button secondary" href={`/api/drafts/${draft.id}/cv.docx`} download><Download />Download CV</a><a className="button secondary" href={`/api/drafts/${draft.id}/letter.docx`} download><Download />Download letter</a></>
         : lock ? <p className="helper">{lock}</p>
           : <><button className="button primary" disabled={busy} onClick={() => { void approve(); }}>{busy ? <LoaderCircle className="spin" /> : <Check />}{dirty ? 'Save and approve' : 'Approve'}</button>
-            <button className="button secondary" disabled={busy || !dirty} onClick={() => { void save(); }}>Save</button>{dirty ? <button className="button ghost" disabled={busy} onClick={() => { setProblem(''); form.reset(); }}>Undo my changes</button> : <p className="helper">You can download the Word files after you approve.</p>}</>}
+            <button className="button secondary" disabled={busy || !dirty} onClick={() => { void save(); }}>Save</button>{dirty ? <button className="button ghost" disabled={busy} onClick={() => { setProblem(''); form.reset(); }}>Undo my changes</button> : <p className="helper">{textCheck} Then you can download the Word files.</p>}</>}
     </div>
   </>;
 }
@@ -129,7 +129,7 @@ export function Documents({ detail, snapshot, jobs, reload }: { detail: JobDetai
   };
   const open = (id: string) => { if (id === latest?.id) { setOlder(undefined); focusSoon('documents-title'); return; } void jobs.act('version', () => api<Draft>(`/drafts/${id}`)).then(version => { if (version) { setOlder(version); focusSoon('documents-title'); } }); };
   return <section className="card" aria-labelledby="documents-title"><header className="card-head"><div><h2 className="card-title" id="documents-title" tabIndex={-1}>CV and cover letter</h2>
-    <p role="status">{writing ? 'Karva is writing, then checks every sentence against your profile. You can leave this page.' : draft ? `${viewingOlder ? 'Older version' : 'Version'} from ${dateFormat.format(new Date(draft.createdAt))} · ${draft.language} · ${draft.prompts.cv.name}, ${draft.prompts.letter.name}` : 'Karva adapts your CV and writes a letter, using only facts you accepted.'}</p></div>
+    <p role="status">{writing ? `Karva is writing. You can leave this page. ${textCheck}` : draft ? `${viewingOlder ? 'Older version' : 'Version'} from ${dateFormat.format(new Date(draft.createdAt))} · ${draft.language} · ${draft.prompts.cv.name}, ${draft.prompts.letter.name}` : 'Karva adapts your CV and writes a letter from the facts you accepted.'}</p></div>
     {writing ? <LoaderCircle className="spin" /> : draft?.submittedAt && hasApplied(job.stage) ? <span className="badge approved">Sent</span> : draft ? <span className={`badge ${draft.approvedAt ? 'approved' : 'draft'}`}>{draft.approvedAt ? 'Approved' : 'To review'}</span> : null}</header>
     {failed && !writing ? <div className="card-body"><Notice tone="error">{job.history.at(-1)?.message ?? 'The documents could not be written. Try again.'}</Notice></div> : null}
     {viewingOlder ? <div className="card-body"><Notice>You’re reading an older version. <button className="link" onClick={() => { setOlder(undefined); focusSoon('documents-title'); }}>Back to the newest</button></Notice></div> : null}

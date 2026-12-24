@@ -16,10 +16,13 @@ const contactLabel = /^\W*(?:e-?mail|(?:tele|mobile )?phone|telefon|mobil|handy|
 /** Questions about the person, not about work. "Do you live in Germany?" and "Can you relocate?" are about work. */
 const privateQuestion = /where (?:do|are) you (?:live|living|based|born)|wo (?:wohn|leb)\w+|your (?:\w+ )?(?:address|phone|mobile|e-?mail|contact|birthday|age)\b|(?:reach|contact|call) you|reachable|erreich(?:en|bar)|ihre? (?:adresse|anschrift|telefon\w*|handy\w*|e-?mail\w*)|(?:date|place) of birth|were you born|how old|wie alt|geburts|geboren|nationalit|citizenship|staatsangeh|staatsb|marital|married|verheiratet|familienstand|have (?:\w+ )?children|(?:haben|hast) \w+ (?:\w+ )?kinder\b|religio|gender|geschlecht/i;
 const leftOver = (text: string) => /[\p{L}\p{N}]/u.test(text.replaceAll('[removed]', ''));
-/** The user's own phone, address and birth date in any format the patterns above do not know. */
+const privateLabel = /phone|telefon|\btel\b|mobil|handy|\bfax|whatsapp|skype|telegram|signal|e-?mail|address|adresse|anschrift|wohn|residen|birth|\bborn\b|\bdob\b|geburt|geboren|linkedin|github|gitlab|xing|instagram|\bweb(?:site|seite)?\b|homepage|portfolio|\burl|\blinks?\b|contact|kontakt|number|nummer|\bnr\b|\bid\b|\bpass|reisepass|ausweis|personal (?:detail|data|info)|persönliche|personalien|steuer|\btax/i;
+const domain = /^(?:https?:\/\/)?[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?!(?:js|ts|py)$)\p{Ll}{2,}(?:\/\S*)?$/u;
+/** The user's own phone, address and birth date in any format the patterns above do not know. A degree or skill that an identity fact repeats is work, not a private detail. */
 function ownDetails(facts: Fact[]) {
+  const work = new Set(facts.filter(fact => ['education', 'experience', 'skill'].includes(fact.category)).flatMap(fact => [fact, ...fact.fields ?? []]).filter(({ label }) => !contactLabel.test(label)).map(({ value }) => squash(value).toLowerCase()));
   const values = facts.filter(fact => fact.category === 'identity').flatMap(fact => fact.fields?.length ? fact.fields : [fact]).filter(({ label }) => !nameLabel.test(label) && !permitLabel.test(label))
-    .flatMap(({ value }) => [value, ...value.split(/[,;|·\n]/)]).map(value => value.trim()).filter(value => value.length > 5 && /[\d@]|\w\.\p{L}{2,}/u.test(value)).sort((left, right) => right.length - left.length);
+    .flatMap(({ label, value }) => { const parts = value.split(/[,;|·\n]/).map(part => part.trim()), known = privateLabel.test(label); return [...known ? [value.trim()] : [], ...parts].filter(part => part.length > 5 && (isContact(part) || !work.has(squash(part).toLowerCase()) && (/(?:^|\s)@\w/.test(part) || domain.test(part) || known && /[\d@]/.test(part)))); }).sort((left, right) => right.length - left.length);
   return values.length ? new RegExp(values.map(value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')).join('|'), 'gi') : undefined;
 }
 /** Accepted facts without contact or personal data; the name and a work permit stay. Contact details inside other facts are cut out, the rest is kept. */
@@ -97,7 +100,7 @@ function tidy(output: WriterOutput, paragraphs: CvParagraph[], facts: Fact[]): T
   const maxRemovals = Math.floor(editable.size / 3), used = new Set<number>(), cvEdits: Texts['cvEdits'] = [];
   let removals = 0;
   for (const edit of output.cvEdits) {
-    const original = editable.get(edit.paragraph), rows = (text: string) => text.split(/\s*\n\s*/).length;
+    const original = editable.get(edit.paragraph), rows = (text: string) => text.split('\n').filter(line => line.trim()).length;
     const text = edit.action === 'remove' ? '' : edit.text.trim().replace(/[^\S\t\n]+/g, ' ').replace(/ *\n\s*/g, original?.includes('\n') ? '\n' : ' ');
     if (original === undefined || used.has(edit.paragraph) || edit.action === 'rewrite' && (!text || same(text, original) || rows(text) !== rows(original))) continue;
     if (edit.action === 'remove' && ++removals > maxRemovals) continue;

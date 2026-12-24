@@ -9,16 +9,16 @@ const present = (postings: (Posting | undefined)[]) => postings.filter((entry) =
 const unique = (postings: Posting[]) => [...new Map(postings.map((entry) => [entry.sourceId, entry])).values()];
 const safeMessage = (error: unknown) => error instanceof SourceError ? error.message : 'The site sent an answer that Karva cannot read.';
 
-/** Search texts for sources that need one: every track's title first, then the kind of job, then keywords. */
+/** Search texts for sources that need one: every track's title first, then the kind of job, then keywords. `main` counts the texts before the keywords. */
 function queries(tracks: SearchTrack[], limit: number, german: boolean) {
   const kinds = new Set(tracks.flatMap((track) => track.employmentTypes));
-  const all = [
+  const main = [
     ...tracks.map((track) => track.title),
     ...(kinds.has('Working student') ? [german ? 'Werkstudent Data' : 'working student'] : []), ...(kinds.has('Internship') ? [german ? 'Praktikum Data' : 'internship'] : []),
     ...(german ? tracks.map((track) => track.titleDe ?? '') : []),
-    ...[0, 1, 2].flatMap((index) => tracks.map((track) => track.keywords[index] ?? '')),
   ];
-  return [...new Map(all.map((text) => text.replace(/\([^()]*\)/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean).map((text) => [text.toLowerCase(), text])).values()].slice(0, limit);
+  const distinct = (all: string[]) => [...new Map(all.map((text) => text.replace(/\([^()]*\)/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean).map((text) => [text.toLowerCase(), text])).values()].slice(0, limit);
+  return { titles: distinct(tracks.map((track) => track.title)), main: distinct(main), all: distinct([...main, ...[0, 1, 2].flatMap((index) => tracks.map((track) => track.keywords[index] ?? ''))]) };
 }
 
 /** Runs the queries together; the source only fails when none of them worked. */
@@ -48,7 +48,7 @@ async function arbeitnow(read: Reader, maxAgeDays: number) {
 }
 
 async function himalayas(read: Reader, tracks: SearchTrack[]) {
-  return each(queries(tracks, 7, false), async (q) => {
+  return each(queries(tracks, 7, false).all, async (q) => {
     const body = row(parseJson(await read(`https://himalayas.app/jobs/api/search?${new URLSearchParams({ q, country: 'DE', sort: 'recent' })}`)));
     return present(rows(body.jobs).map((job) => {
       const countries = Array.isArray(job.locationRestrictions) ? job.locationRestrictions.map(str).filter(Boolean) : [], others = countries.filter((country) => country !== 'Germany');
@@ -62,11 +62,22 @@ async function himalayas(read: Reader, tracks: SearchTrack[]) {
   });
 }
 
-/** At most eight requests, because the free daily quota is small. When every track names only towns, each request asks for one of them. */
+/** Every pair once, moving to the next text and the next town each time, so the first few pairs already touch all of both. */
+function pairs(texts: string[], towns: string[]) {
+  const gcd = (a: number, b: number): number => b ? gcd(b, a % b) : a;
+  const a = texts.length, b = towns.length, block = a * b / gcd(a, b);
+  return Array.from({ length: a * b }, (_, n) => ({ what: texts[n % a]!, where: towns[(n + Math.floor(n / block)) % b]!, distance: '20' }));
+}
+
+/**
+ * At most eight requests, because the free daily quota is small. When every track names only towns, each request asks for one of them:
+ * first until every text and every town had a turn, then the titles in further towns, then the rest. More than eight towns do not fit, so then all of Germany is asked.
+ */
 function adzunaSearches(tracks: SearchTrack[]) {
-  const texts = queries(tracks, 8, true), towns = [...new Set(tracks.flatMap((track) => track.locations).map(wantedTown))];
-  if (!towns.length || towns.includes(undefined) || tracks.some((track) => !track.locations.length)) return texts.map((what) => ({ what }));
-  return texts.flatMap((what) => towns.map((where) => ({ what, where: where!, distance: '20' }))).slice(0, 8);
+  const limit = 8, { titles, main, all } = queries(tracks, limit, true), found = tracks.flatMap((track) => track.locations).map(wantedTown), towns = [...new Set(found.filter((town) => town !== undefined))];
+  if (!towns.length || towns.length > limit || found.includes(undefined) || tracks.some((track) => !track.locations.length)) return all.map((what) => ({ what }));
+  const searches = [...pairs(main, towns).slice(0, Math.max(main.length, towns.length)), ...pairs(titles, towns), ...all.flatMap((what) => towns.map((where) => ({ what, where, distance: '20' })))];
+  return [...new Map(searches.map((search) => [`${search.what}|${search.where}`, search])).values()].slice(0, limit);
 }
 
 async function adzuna(read: Reader, tracks: SearchTrack[], maxAgeDays: number, keys: Keys) {

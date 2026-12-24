@@ -12,7 +12,7 @@ const jobSchema: z.ZodType<Job> = z.object({
   description: z.string(), postedAt: z.string().optional(), foundAt: z.string(), lastSeenAt: z.string(), companyId: z.string().optional(),
   alsoOn: z.array(z.object({ source: z.string(), url: webUrl })), trackIds: z.array(z.string()), relevance: z.number(),
   match: matchOutputSchema.omit({ jobId: true }).extend({ score: z.number(), verdict: z.enum(['apply', 'maybe', 'skip']), profileKey: z.string(), model: z.string(), at: z.string(), dropped: z.number().optional() }).optional(),
-  matchError: z.string().optional(), stage: z.enum(stages), notes: z.string(), nextAction: z.string(), nextActionAt: z.string().optional(), appliedAt: z.string().optional(),
+  matchError: z.string().optional(), ownText: z.boolean().optional(), stage: z.enum(stages), notes: z.string(), nextAction: z.string(), nextActionAt: z.string().optional(), appliedAt: z.string().optional(),
   history: z.array(z.object({ at: z.string(), message: z.string() })),
 });
 const promptRef = z.object({ id: z.string(), name: z.string() });
