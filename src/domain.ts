@@ -1,6 +1,8 @@
 import { z } from 'zod';
 
 export const factCategory = z.enum(['identity', 'education', 'experience', 'skill', 'language']);
+// Answers to review questions are stored as facts too, but only the user can create them.
+export const storedFactCategory = z.enum([...factCategory.options, 'answer']);
 export const factFieldSchema = z.object({ label: z.string().min(1).max(40), value: z.string().min(1).max(300) });
 export const extractionSchema = z.object({
   facts: z.array(z.object({
@@ -16,7 +18,7 @@ export const extractionSchema = z.object({
 });
 export type Extraction = z.infer<typeof extractionSchema>;
 export const factSchema = z.object({
-  id: z.string().uuid(), label: z.string().min(1).max(100), category: factCategory,
+  id: z.string().uuid(), label: z.string().min(1).max(400), category: storedFactCategory,
   value: z.string().min(1).max(600), originalValue: z.string().min(1).max(600),
   evidence: z.string().min(1).max(1200), evidenceValid: z.boolean(),
   origin: z.enum(['cv', 'confirmation', 'user']), status: z.enum(['pending', 'accepted', 'excluded']),

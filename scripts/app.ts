@@ -1,5 +1,5 @@
-import { open, readFile, unlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { open, readFile, readdir, stat, unlink } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createWorkspaceApp } from '../src/server.ts';
 import { dataDir, prepareDataDir, processAlive, writeJson } from '../src/storage.ts';
@@ -27,6 +27,15 @@ try {
   }
   await unlink(lockPath);
 } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+/** Production serves dist/. Rebuild it when the source is newer, so an updated checkout never shows an old interface. */
+async function ensureBuild() {
+  const modified = async (path: string) => (await stat(path).catch(() => undefined))?.mtimeMs ?? 0;
+  const sources = (await Promise.all(['web', 'src'].map(async root => (await readdir(root, { recursive: true })).map(name => join(root, name))))).flat();
+  const newest = Math.max(...await Promise.all([...sources, 'vite.config.ts', 'package-lock.json'].map(modified)));
+  if (await modified('dist/index.html') >= newest) return;
+  await (await import('vite')).build({ configFile: resolve('vite.config.ts'), logLevel: 'error' });
+}
+const production = process.argv.includes('--production');
 const lock = await open(lockPath, 'wx', 0o600);
 await lock.writeFile(JSON.stringify({ pid: process.pid }));
 let app: Awaited<ReturnType<typeof createWorkspaceApp>> | undefined;
@@ -35,7 +44,8 @@ async function shutdown() {
   finally { await lock.close(); await unlink(lockPath).catch(() => {}); }
 }
 try {
-  app = await createWorkspaceApp({ dir, port: Number(process.env.JOB_AGENT_PORT ?? 4173), dev: !process.argv.includes('--production') });
+  if (production) await ensureBuild();
+  app = await createWorkspaceApp({ dir, port: Number(process.env.JOB_AGENT_PORT ?? 4173), dev: !production });
   await writeJson('workspace-launch.json', { url: app.launchUrl, origin: app.origin, pid: process.pid }, dir);
   console.log(`Karva is ready: ${app.launchUrl}`);
   console.log('Your documents and profile stay in this private local workspace. Press Ctrl+C to stop.');

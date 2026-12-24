@@ -26,11 +26,11 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     process.currentDirectoryURL = URL(fileURLWithPath: repository)
     if let node = info["KarvaNode"] as? String, FileManager.default.isExecutableFile(atPath: node) {
       process.executableURL = URL(fileURLWithPath: node)
-      process.arguments = ["--import", "tsx", "scripts/app.ts", "--no-open"]
+      process.arguments = ["--import", "tsx", "scripts/app.ts", "--production", "--no-open"]
     } else {
       // Fall back to the login shell's PATH when the node used at build time is gone.
       process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-      process.arguments = ["-lc", "exec node --import tsx scripts/app.ts --no-open"]
+      process.arguments = ["-lc", "exec node --import tsx scripts/app.ts --production --no-open"]
     }
     let pipe = Pipe()
     process.standardOutput = pipe

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Shell, pageLabels, type Page } from './components/Shell.tsx';
-import { Notice } from './components/Primitives.tsx';
+import { Notice, PageIntro } from './components/Primitives.tsx';
 import { HomePage } from './features/HomePage.tsx';
 import { ProfilePage } from './features/ProfilePage.tsx';
 import { TracksPage } from './features/TracksPage.tsx';
@@ -23,8 +23,8 @@ export function App() {
   }, [setError]);
   useEffect(() => { document.title = `Karva · ${pageLabels[page]}`; }, [page]);
   return <Shell page={page} connection={controller.workspace?.connection} busy={controller.busy || controller.running} onDisconnect={() => controller.perform(() => api('/auth/disconnect', { method: 'POST' }))}>
-    {!controller.workspace ? <><header className="page-heading"><h1>{pageLabels[page]}</h1><p>Opening your private workspace.</p></header>
-      {controller.error ? <Notice error>{controller.error}<button className="text-button" onClick={() => { void controller.refresh().catch(error => setError(error.message)); }}>Retry</button></Notice> : <div className="loading-layout" role="status" aria-label="Loading workspace"><div /><div /></div>}</>
+    {!controller.workspace ? <div className="page"><PageIntro title={pageLabels[page]}>Opening your private workspace.</PageIntro>
+      {controller.error ? <Notice tone="error">{controller.error} <button className="link" onClick={() => { void controller.refresh().catch(error => setError(error.message)); }}>Retry</button></Notice> : <div className="columns loading" role="status" aria-label="Loading workspace"><div className="card" /><div className="card" /></div>}</div>
       : page === 'home' ? <HomePage controller={controller} />
       : page === 'profile' ? <ProfilePage controller={controller} />
       : page === 'tracks' ? <TracksPage controller={controller} /> : <SettingsPage controller={controller} />}

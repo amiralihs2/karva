@@ -31,6 +31,8 @@ test('private API enforces session, exact local host and mutation origin; review
       req.on('error', reject); req.end();
     });
     assert.equal(wrongHostStatus, 403);
+    assert.match(snapshot.headers.get('content-security-policy')!, /script-src 'self';/);
+    assert.equal((await request('/profile/answer', 'POST', { id: 'x' })).status, 400);
     const buffer = await readFile(new URL('./fixtures/sample-cv.docx', import.meta.url));
     assert.equal((await request('/cv', 'POST', { filename: 'sample.docx', base64: buffer.toString('base64') })).status, 201);
     assert.equal((await request('/analysis', 'POST')).status, 202); await service.waitForAnalysis();
@@ -47,7 +49,9 @@ test('private API enforces session, exact local host and mutation origin; review
     assert.equal(refreshed.accepted?.facts[0].value, 'Lena Winter');
     assert.equal((await request('/cv', 'POST', { filename: 'bad.docx', base64: Buffer.from('not a DOCX').toString('base64') })).status, 400);
     assert.equal((await (await request('/workspace')).json() as Workspace).accepted?.id, saved.id);
+    const abandoned = await (await request('/auth/start', 'POST')).json() as { url: string };
     const start = await (await request('/auth/start', 'POST')).json() as { url: string };
+    assert.equal((await fetch(app.origin + abandoned.url, { headers: { cookie }, redirect: 'manual' })).status, 403);
     const redirect = await fetch(app.origin + start.url, { headers: { cookie }, redirect: 'manual' });
     assert.equal(redirect.status, 302);
     const state = new URL(redirect.headers.get('location')!).searchParams.get('state')!;

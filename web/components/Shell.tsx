@@ -29,7 +29,7 @@ export function Shell({ page, connection, busy, onDisconnect, children }: { page
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0e171c' : '#f5f7f8');
   }, [dark]);
-  useEffect(() => { if (account.current) account.current.open = false; }, [page]);
+  useEffect(() => { for (const menu of [account, navigation]) if (menu.current) menu.current.open = false; }, [page]);
   const toggleTheme = () => {
     const next = dark ? 'light' : 'dark';
     setTheme(next);
@@ -37,49 +37,47 @@ export function Shell({ page, connection, busy, onDisconnect, children }: { page
   };
 
   const themeLabel = dark ? 'Switch to light mode' : 'Switch to dark mode';
-  const themeButton = <button className="icon-button theme-button" onClick={toggleTheme} title={themeLabel} aria-label={themeLabel}>{dark ? <Sun /> : <Moon />}</button>;
-  const isHome = page === 'home';
+  const themeButton = <button type="button" className="icon-button" onClick={toggleTheme} title={themeLabel} aria-label={themeLabel}>{dark ? <Sun /> : <Moon />}</button>;
   const navigationLinks = (onClick?: () => void) => (Object.entries(pageLabels) as [Page, string][]).map(([id, label]) =>
     <a key={id} href={`#/${id}`} aria-current={page === id ? 'page' : undefined} onClick={onClick}>{label}</a>);
 
-  return <div className={`app-shell${isHome ? ' home-themed' : ''}`}>
+  return <div className="app-shell">
     <a href="#main" className="skip-link" onClick={event => {
       event.preventDefault();
       document.getElementById('main')?.focus();
     }}>Skip to content</a>
     <header className="topbar">
       <div className="topbar-inner">
-        <a href="#/home" className="karva-brand"><span className="karva-mark" aria-hidden="true">K</span><strong>Karva</strong><span lang="fa">کاروا</span></a>
+        <a href="#/home" className="brand"><span className="brand-mark" aria-hidden="true">K</span><strong>Karva</strong><span lang="fa">کاروا</span></a>
         <nav className="top-nav" aria-label="Workspace navigation">
           {navigationLinks()}
         </nav>
         <div className="topbar-tools">
-          {isHome ? themeButton : null}
-          <details ref={account} className="account-menu" onBlur={event => {
+          {themeButton}
+          <details ref={account} className="menu" onBlur={event => {
             if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
           }} onKeyDown={event => {
             if (event.key !== 'Escape' || !event.currentTarget.open) return;
             event.currentTarget.open = false;
             event.currentTarget.querySelector('summary')?.focus();
           }}>
-            <summary aria-label={connection?.connected ? 'ChatGPT connected' : 'ChatGPT connection'}>
+            <summary className="account-summary" aria-label={connection?.connected ? 'ChatGPT connected' : 'ChatGPT connection'}>
               <span className={`status-dot ${connection?.connected ? 'connected' : ''}`} />
-              <span className="connection-status">{!isHome && connection?.connected ? 'ChatGPT connected' : 'ChatGPT'}</span><ChevronDown />
+              <span>ChatGPT</span><ChevronDown />
             </summary>
-            <div className="account-content">
-              <strong>{connection?.connected ? 'ChatGPT connected' : 'Connect ChatGPT'}</strong>
+            <div className="menu-panel">
+              <strong>{connection?.connected ? 'ChatGPT connected' : 'ChatGPT isn’t connected'}</strong>
               {connection?.email ? <p>{connection.email}</p> : null}
               {connection?.model ? <p>{connection.model}</p> : null}
               {connection?.connected ? <p>Analyses started in Karva this week · {connection.analysesThisWeek ?? 0}</p> : null}
-              <a href="#/settings" onClick={() => { if (account.current) account.current.open = false; }}>Connection settings</a>
+              <a href="#/settings" onClick={() => { if (account.current) account.current.open = false; }}>{connection?.connected ? 'Connection settings' : 'Connect in Settings'}</a>
               {connection?.connected ? <>
                 <a href="https://chatgpt.com/#settings" target="_blank" rel="noreferrer">Manage plan and usage <ArrowUpRight /></a>
-                <button className="home-link disconnect-link" disabled={busy} onClick={() => { if (account.current) account.current.open = false; setDisconnecting(true); }}>Disconnect</button>
+                <button className="danger" disabled={busy} onClick={() => { if (account.current) account.current.open = false; setDisconnecting(true); }}>Disconnect</button>
               </> : null}
             </div>
           </details>
-          {isHome ? null : themeButton}
-          {isHome ? <details className="home-navigation" ref={navigation} onBlur={event => {
+          <details className="menu compact-nav" ref={navigation} onBlur={event => {
             if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
           }} onKeyDown={event => {
             if (event.key !== 'Escape' || !event.currentTarget.open) return;
@@ -87,14 +85,14 @@ export function Shell({ page, connection, busy, onDisconnect, children }: { page
             event.currentTarget.querySelector('summary')?.focus();
           }}>
             <summary className="icon-button" aria-label="Workspace menu"><Menu /></summary>
-            <nav aria-label="Workspace navigation">{navigationLinks(() => { if (navigation.current) navigation.current.open = false; })}</nav>
-          </details> : null}
+            <nav className="menu-panel" aria-label="Workspace navigation">{navigationLinks(() => { if (navigation.current) navigation.current.open = false; })}</nav>
+          </details>
         </div>
       </div>
     </header>
     {disconnecting ? <Dialog title="Disconnect ChatGPT?" onClose={() => setDisconnecting(false)}>
       <p>Your CV, profile, and search tracks will stay in Karva. You can reconnect ChatGPT from Settings.</p>
-      <div className="button-row"><button className="button secondary" onClick={() => setDisconnecting(false)}>Cancel</button>
+      <div className="actions"><button className="button secondary" onClick={() => setDisconnecting(false)}>Cancel</button>
         <button className="button primary" disabled={busy} onClick={() => { void onDisconnect().then(() => setDisconnecting(false)); }}>Disconnect ChatGPT</button></div>
     </Dialog> : null}
     <main className="canvas" id="main" tabIndex={-1}>{children}</main>

@@ -1,4 +1,4 @@
-import type { Fact, SearchTrack } from './domain.ts';
+import type { Fact, SearchTrack, Workspace } from './domain.ts';
 
 export type DisplayField = { label: string; value: string; confirmed?: boolean };
 
@@ -67,9 +67,24 @@ export function trackNames(track: Pick<SearchTrack, 'title' | 'titleDe'>) {
   return { name: english.replace(employmentPrefix, '').trim() || english, german: german.join(' / ').trim() || undefined };
 }
 
+/** A quote that is missing from the CV. Quotes that merely occur more than once are still supported. */
+export const isUnsupported = (fact: Fact) => fact.origin === 'cv' && !fact.evidenceValid;
+
+/** Where the user really is in setup, so no step is ticked before its work is done. */
+export function setupProgress({ document, draft, accepted }: Pick<Workspace, 'document' | 'draft' | 'accepted'>) {
+  const current = document && draft?.documentId === document.id ? draft : undefined;
+  const pending = current?.facts.filter(fact => fact.status === 'pending').length ?? 0;
+  const included = current?.tracks.filter(track => track.enabled) ?? [];
+  const draftTracks = included.filter(track => !track.approved).length;
+  // Track edits also raise the revision, so acceptance compares the facts themselves.
+  const profileAccepted = !!current && accepted?.id === current.id && JSON.stringify(accepted.facts) === JSON.stringify(current.facts);
+  return { imported: !!current, pending, reviewed: !!current && !pending, profileAccepted, draftTracks, tracksReady: included.length > 0 && !draftTracks };
+}
+
+export const trackFilters = (track: SearchTrack) => [...track.employmentTypes, track.locations.join(', ')].join(' · ');
+
 /** Filters shared by every track, shown once instead of on each row. */
 export function sharedTrackFilters(tracks: SearchTrack[]) {
-  const describe = (track: SearchTrack) => [...track.employmentTypes, track.locations.join(', ')].join(' · ');
-  const first = tracks[0] && describe(tracks[0]);
-  return first && tracks.every(track => describe(track) === first) ? first : undefined;
+  const first = tracks[0] && trackFilters(tracks[0]);
+  return first && tracks.every(track => trackFilters(track) === first) ? first : undefined;
 }

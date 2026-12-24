@@ -63,6 +63,7 @@
   --button-small: 30px;
   --badge-height: 22px;
   --badge-dot: 6px;
+  --badge-column: 92px;
   --status-size: 8px;
   --status-ring: 3px;
   --ring-size: 40px;
@@ -70,6 +71,8 @@
   --icon-size: 16px;
   --icon-tile: 28px;
   --track-row: 52px;
+  --tag-height: 26px;
+  --touch-size: 44px;
   --fact-label-width: 112px;
   --menu-min-width: 226px;
   --menu-max-width: 330px;
@@ -98,21 +101,9 @@
   --activity-time: 200ms;
   --ring-time: 400ms;
 
-  /* Existing screens retain their layout and styling. */
-  --ink: var(--text);
-  --muted: var(--text-2);
-  --soft: var(--text-3);
-  --page: var(--bg);
-  --raised: var(--surface-2);
-  --active: var(--surface-hover);
-  --line: var(--border);
-  --rule: var(--line);
-  --positive: var(--success);
-  --radius-card: var(--r-lg);
-  --radius-button: var(--r-md);
   font: 400 var(--fs-md)/1.5 var(--font);
-  color: var(--ink);
-  background: var(--page);
+  color: var(--text);
+  background: var(--bg);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;

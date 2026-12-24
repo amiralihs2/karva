@@ -15,6 +15,10 @@ const changesSchema = z.object({
   facts: z.array(z.object({ id: z.string().uuid(), value: z.string().trim().min(1).max(600), status: z.enum(['pending', 'accepted', 'excluded']) })).max(40),
   tracks: z.array(trackSchema).max(10),
 });
+const answerSchema = z.object({
+  id: z.string().uuid(), revision: z.number().int().nonnegative(),
+  question: z.string().min(1).max(400), answer: z.string().trim().max(600),
+});
 export class WorkspaceService {
   readonly database: WorkspaceDatabase;
   private active?: { run: AnalysisRun; controller: AbortController; done: Promise<void> };
@@ -70,7 +74,7 @@ export class WorkspaceService {
       };
       try {
         const confirmation = await confirmedEducation(document, this.dir);
-        activity('analyzing', 'ChatGPT is mapping experience and suggesting search directions.');
+        activity('analyzing', 'ChatGPT is mapping experience and suggesting search tracks.');
         let received = false;
         const extraction: Extraction = await this.analyze({ document, model: credentials.model!, store: this.store, signal: controller.signal, confirmation,
           onActivity: () => { if (!received) { received = true; activity('analyzing', 'Receiving structured profile suggestions from ChatGPT.'); } },
@@ -80,7 +84,7 @@ export class WorkspaceService {
         const profile = buildProfile(extraction, document, confirmation);
         this.database.saveDraft(profile);
         const unverified = profile.facts.filter(fact => !fact.evidenceValid).length;
-        activity('ready', `${profile.facts.length} facts and ${profile.tracks.length} search directions ready for your review.${unverified ? ` ${unverified} quotes need manual confirmation.` : ''}`);
+        activity('ready', `${profile.facts.length} facts and ${profile.tracks.length} search tracks ready for your review.${unverified ? ` ${unverified} quotes need manual confirmation.` : ''}`);
         run.status = 'completed'; this.database.saveRun(run);
       } catch (error) {
         run.status = controller.signal.aborted ? 'cancelled' : 'failed';
@@ -114,11 +118,30 @@ export class WorkspaceService {
       const change = changes.facts.find(item => item.id === fact.id);
       if (!change) throw new AppError(400, 'A fact is missing from this review.');
       // An edited value replaces the model's structured fields, which would otherwise describe the old value.
-      return { ...fact, value: change.value, status: change.status, ...(fact.value !== change.value ? { origin: 'user' as const, fields: undefined } : {}) };
+      if (fact.value === change.value) return { ...fact, status: change.status };
+      // An answer stays the user's own statement; its new wording is also its evidence.
+      if (fact.category === 'answer') return { ...fact, value: change.value, evidence: change.value, status: change.status };
+      return { ...fact, value: change.value, status: change.status, origin: 'user' as const, fields: undefined };
     });
-    if (new Set(changes.tracks.map(track => track.id)).size !== changes.tracks.length || changes.tracks.some(track => track.evidenceFactIds.some(id => !facts.some(fact => fact.id === id)))) throw new AppError(400, 'Search directions contain duplicate or unknown evidence references.');
+    if (new Set(changes.tracks.map(track => track.id)).size !== changes.tracks.length || changes.tracks.some(track => track.evidenceFactIds.some(id => !facts.some(fact => fact.id === id)))) throw new AppError(400, 'Search tracks contain duplicate or unknown evidence references.');
     const updated = { ...current, facts, tracks: changes.tracks, revision: current.revision + 1 };
     this.database.saveDraft(updated, changes.revision);
+    return updated;
+  }
+  /** Stores an answer to a review question as a confirmed fact; an empty answer only dismisses the question. */
+  answerQuestion(input: unknown) {
+    if (this.active) throw new AppError(409, 'Wait for analysis to finish before editing the draft.');
+    const { id, revision, question, answer } = answerSchema.parse(input);
+    const current = this.database.draft();
+    if (!current || current.id !== id) throw new AppError(404, 'Profile draft not found.');
+    if (!current.questions.includes(question)) throw new AppError(404, 'This question was already answered.');
+    if (answer && current.facts.length >= 40) throw new AppError(400, 'This profile already holds the maximum number of facts.');
+    const facts = answer ? [...current.facts, {
+      id: randomUUID(), label: question, category: 'answer' as const, value: answer, originalValue: answer,
+      origin: 'confirmation' as const, status: 'accepted' as const, evidence: answer, evidenceValid: true,
+    }] : current.facts;
+    const updated = { ...current, facts, questions: current.questions.filter(item => item !== question), revision: current.revision + 1 };
+    this.database.saveDraft(updated, revision);
     return updated;
   }
   async close() { this.cancelAnalysis(); await this.waitForAnalysis(); this.database.close(); }

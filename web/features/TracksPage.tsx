@@ -1,37 +1,89 @@
-import { useEffect, useState } from 'react';
-import { Search, ArrowRight, Check, Plus, X } from 'lucide-react';
+import { useState } from 'react';
+import { ArrowRight, Check, Pause, Play, Plus } from 'lucide-react';
 import type { Profile, SearchTrack } from '../../src/domain.ts';
+import { setupProgress, trackFilters, trackNames } from '../../src/facts.ts';
 import type { WorkspaceController } from '../useWorkspace.ts';
-import { Notice, Steps } from '../components/Primitives.tsx';
+import { Dialog, Notice, PageIntro, Steps } from '../components/Primitives.tsx';
+import { TagInput } from '../components/TagInput.tsx';
+import { TrackBadge } from '../components/TrackBadge.tsx';
 
-function TrackEditor({ profile, controller }: { profile: Profile; controller: WorkspaceController }) {
-  const [tracks, setTracks] = useState(profile.tracks);
-  const [saved, setSaved] = useState(false);
+const languages = ['English', 'German'] as const;
+const employmentTypes = ['Job', 'Internship', 'Working student', 'PhD'] as const;
+const newTrack = (): SearchTrack => ({ id: crypto.randomUUID(), title: '', titleDe: '', keywords: [], reason: 'Added by you.', evidenceFactIds: [], enabled: true, locations: ['Germany'], languages: ['English', 'German'], employmentTypes: ['Job', 'Internship', 'Working student'] });
+
+function Checks<T extends string>({ legend, options, values, onChange }: { legend: string; options: readonly T[]; values: T[]; onChange: (values: T[]) => void }) {
+  return <fieldset><legend>{legend}</legend><div className="checks">{options.map(option => <label key={option}><input type="checkbox" checked={values.includes(option)} onChange={event => onChange(options.filter(item => item === option ? event.target.checked : values.includes(item)))} />{option}</label>)}</div></fieldset>;
+}
+
+function TrackEditor({ track, profile, busy, onSave, onCancel, onRemove }: { track: SearchTrack; profile: Profile; busy: boolean; onSave: (track: SearchTrack) => void; onCancel: () => void; onRemove?: () => void }) {
+  const names = trackNames(track);
+  const [draft, setDraft] = useState<SearchTrack>({ ...track, title: names.name, titleDe: names.german ?? '' });
   const [validation, setValidation] = useState('');
-  useEffect(() => { setTracks(profile.tracks); }, [profile]);
-  const update = (id: string, patch: Partial<SearchTrack>) => { setSaved(false); setTracks(previous => previous.map(track => track.id === id ? { ...track, ...patch } : track)); };
-  return <form onSubmit={event => { event.preventDefault(); setValidation(''); void controller.saveProfile({ ...profile, tracks: tracks.map(track => {
-    const original = profile.tracks.find(item => item.id === track.id);
-    return original === track ? track : { ...track, approved: false };
-  }) }).then(success => setSaved(success)); }}>
-    <div className="track-list">{tracks.map((track, index) => <section className="panel track-editor" key={track.id}><div className="section-heading"><div className="track-title"><Search /><h2>Search direction {index + 1}</h2></div><label className="toggle-label"><input type="checkbox" checked={track.enabled} onChange={event => update(track.id, { enabled: event.target.checked })} />Include in my plan</label></div>
-      <div className="track-form"><label>Role or search title<input value={track.title} onChange={event => update(track.id, { title: event.target.value })} maxLength={100} required /></label><label>German search title<input value={track.titleDe ?? ''} onChange={event => update(track.id, { titleDe: event.target.value })} maxLength={100} placeholder="e.g. Werkstudent Data Engineering" /></label><label>Locations<input value={track.locations.join(', ')} onChange={event => update(track.id, { locations: event.target.value.split(',').map(value => value.trim()) })} maxLength={400} required /><span className="helper">Separate locations with commas.</span></label>
-      <label className="full-width">Search keywords<input value={track.keywords.join(', ')} onChange={event => update(track.id, { keywords: event.target.value.split(',').map(value => value.trim()) })} maxLength={700} required /><span className="helper">English and German variations, separated by commas.</span></label>
-      <fieldset><legend>Posting languages</legend>{(['English', 'German'] as const).map(language => <label className="checkbox-label" key={language}><input type="checkbox" checked={track.languages.includes(language)} onChange={event => update(track.id, { languages: event.target.checked ? [...track.languages, language] : track.languages.filter(value => value !== language) })} />{language}</label>)}</fieldset>
-      <fieldset><legend>Opportunity types</legend>{(['Job', 'Internship', 'Working student', 'PhD'] as const).map(type => <label className="checkbox-label" key={type}><input type="checkbox" checked={track.employmentTypes.includes(type)} onChange={event => update(track.id, { employmentTypes: event.target.checked ? [...track.employmentTypes, type] : track.employmentTypes.filter(value => value !== type) })} />{type}</label>)}</fieldset></div>
-      <div className="track-reason"><SparklesLabel /><p>{track.reason}</p><div className="evidence-tags">{track.evidenceFactIds.map(id => profile.facts.find(fact => fact.id === id)).filter(Boolean).map(fact => <span key={fact!.id}>{fact!.label}{fact!.status === 'accepted' ? <Check /> : <span>· review needed</span>}</span>)}</div></div>
-      <button type="button" className="text-button remove-track" onClick={() => { setTracks(previous => previous.filter(item => item.id !== track.id)); setSaved(false); }}><X />Remove direction</button>
-    </section>)}</div>
-    {!tracks.length ? <Notice>No search directions selected. You can add one based on your own interests.</Notice> : null}
-    <div className="track-footer"><button className="button secondary" type="button" disabled={tracks.length >= 10} onClick={() => { setTracks(previous => [...previous, { id: crypto.randomUUID(), title: '', titleDe: '', keywords: [], reason: 'Added by you.', evidenceFactIds: [], enabled: true, locations: ['Germany'], languages: ['English', 'German'], employmentTypes: ['Job', 'Internship', 'Working student'] }]); setSaved(false); }}><Plus />Add a direction</button>
-      <button className="button primary" disabled={controller.busy} onClick={event => { if (tracks.some(track => !track.locations.every(Boolean) || !track.keywords.every(Boolean) || !track.keywords.length || !track.languages.length || !track.employmentTypes.length)) { event.preventDefault(); setValidation('Each direction needs keywords, a location, a language and an opportunity type.'); } }}><Check />{saved ? 'Directions saved' : 'Save directions'}</button></div>
-      {validation ? <Notice error>{validation}</Notice> : null}{saved ? <p className="helper" role="status">Saved to your profile draft. <a href="#/profile">Review and accept the profile</a> before using these directions.</p> : null}
+  const change = (patch: Partial<SearchTrack>) => { setValidation(''); setDraft(previous => ({ ...previous, ...patch })); };
+  const evidence = track.evidenceFactIds.map(id => profile.facts.find(fact => fact.id === id)).filter(fact => !!fact);
+  const save = () => {
+    const missing = [[!draft.title.trim(), 'a role'], [!draft.keywords.length, 'a keyword'], [!draft.locations.length, 'a location'], [!draft.languages.length, 'a language'], [!draft.employmentTypes.length, 'a job type']].flatMap(([empty, label]) => empty ? [label as string] : []);
+    if (missing.length) setValidation(`Add at least ${missing.length > 1 ? `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}` : missing[0]}.`);
+    else onSave({ ...draft, title: draft.title.trim(), titleDe: draft.titleDe?.trim(), approved: draft.enabled });
+  };
+  const field = (name: string) => `${track.id}-${name}`;
+  return <form onSubmit={event => { event.preventDefault(); save(); }}><div className="track-form">
+    <div className="field"><label htmlFor={field('title')}>Role in English</label><input id={field('title')} value={draft.title} maxLength={100} autoFocus onChange={event => change({ title: event.target.value })} placeholder="e.g. Data engineering" /></div>
+    <div className="field"><label htmlFor={field('german')}>Role in German</label><input id={field('german')} lang="de" value={draft.titleDe} maxLength={100} onChange={event => change({ titleDe: event.target.value })} placeholder="e.g. Werkstudent Data Engineering" /></div>
+    <div className="field wide"><label htmlFor={field('keywords')}>Keywords</label><TagInput id={field('keywords')} values={draft.keywords} onChange={keywords => change({ keywords })} placeholder="Type a word and press Enter" describedBy={field('keywords-help')} /><p id={field('keywords-help')} className="helper">Mix English and German words, up to 8.</p></div>
+    <div className="field wide"><label htmlFor={field('locations')}>Places</label><TagInput id={field('locations')} values={draft.locations} onChange={locations => change({ locations })} placeholder="Type a city and press Enter" /></div>
+    <Checks legend="Job types" options={employmentTypes} values={draft.employmentTypes} onChange={values => change({ employmentTypes: values })} />
+    <Checks legend="Posting languages" options={languages} values={draft.languages} onChange={values => change({ languages: values })} />
+    <div className="track-reason wide"><span className="caption">Why this track</span><p>{track.reason}</p>{evidence.length ? <p>Based on: {evidence.map(fact => `${fact.label}${fact.status === 'accepted' ? '' : fact.status === 'excluded' ? ' (excluded)' : ' (not checked yet)'}`).join(', ')}</p> : null}</div>
+  </div>
+    {validation ? <Notice tone="error">{validation}</Notice> : null}
+    <div className="actions card-actions"><button className="button primary" disabled={busy}>{draft.enabled ? 'Save and approve' : 'Save'}</button><button type="button" className="button ghost" onClick={onCancel}>Cancel</button>
+      {onRemove ? <button type="button" className="button ghost danger end" disabled={busy} onClick={onRemove}>Remove track</button> : null}</div>
   </form>;
 }
-function SparklesLabel() { return <h3 className="subtle-label">Why AI suggested this</h3>; }
+
+function TrackList({ profile, controller }: { profile: Profile; controller: WorkspaceController }) {
+  const [editing, setEditing] = useState<string[]>([]);
+  const [adding, setAdding] = useState<SearchTrack>();
+  const [removing, setRemoving] = useState<SearchTrack>();
+  const busy = controller.busy || controller.running;
+  const { tracks } = profile;
+  const store = (next: SearchTrack[]) => controller.saveProfile({ ...profile, tracks: next });
+  const replace = (track: SearchTrack) => store(tracks.map(item => item.id === track.id ? track : item));
+  const close = (id: string) => setEditing(previous => previous.filter(item => item !== id));
+  const drafts = tracks.filter(track => track.enabled && !track.approved);
+  return <section className="card" aria-labelledby="tracks-title">
+    <header className="card-head"><div><h2 id="tracks-title" className="card-title">Your tracks</h2><p>{drafts.length ? `${drafts.length} waiting for your approval` : tracks.length ? 'Nothing waiting for approval' : 'None yet'}</p></div>
+      <div className="actions">{drafts.length > 1 ? <button className="button secondary small" disabled={busy} onClick={() => { void store(tracks.map(track => track.enabled ? { ...track, approved: true } : track)); }}>Approve all</button> : null}
+        <button className="button secondary small" disabled={!!adding || tracks.length >= 10} onClick={() => setAdding(newTrack())}><Plus />Add track</button></div></header>
+    <ul className="rows">
+      {adding ? <li><TrackEditor track={adding} profile={profile} busy={busy} onCancel={() => setAdding(undefined)} onSave={track => { void store([track, ...tracks]).then(saved => { if (saved) setAdding(undefined); }); }} /></li> : null}
+      {tracks.map(track => {
+        const { name, german } = trackNames(track); const open = editing.includes(track.id);
+        return <li key={track.id} className="track-item"><div className="track-row"><strong>{name}</strong><span lang="de">{german}</span><TrackBadge track={track} />
+          <div className="row-actions">{open ? null : <>
+            {track.enabled && !track.approved ? <button className="button secondary small" disabled={busy} onClick={() => { void replace({ ...track, approved: true }); }} aria-label={`Approve ${name}`}><Check />Approve</button> : null}
+            <button className="button ghost small" disabled={busy} onClick={() => setEditing([...editing, track.id])} aria-label={`Edit ${name}`}>Edit</button>
+            <button className="icon-button" disabled={busy} title={track.enabled ? 'Pause track' : 'Resume track'} aria-label={`${track.enabled ? 'Pause' : 'Resume'} ${name}`} onClick={() => { void replace({ ...track, enabled: !track.enabled }); }}>{track.enabled ? <Pause /> : <Play />}</button></>}</div>
+            {open ? null : <p className="filters">{trackFilters(track)}</p>}</div>
+          {open ? <TrackEditor track={track} profile={profile} busy={busy} onCancel={() => close(track.id)} onRemove={() => setRemoving(track)} onSave={next => { void replace(next).then(saved => { if (saved) close(track.id); }); }} /> : null}
+        </li>;
+      })}
+    </ul>
+    <p className="card-note"><span>Karva can’t search for jobs yet. Your tracks will be used when that’s ready.</span></p>
+    {removing ? <Dialog title={`Remove “${trackNames(removing).name}”?`} onClose={() => setRemoving(undefined)}><p className="helper">This deletes the track. Pause it instead if you might want it later.</p>
+      <div className="actions"><button className="button secondary" onClick={() => setRemoving(undefined)}>Cancel</button><button className="button primary" disabled={busy} onClick={() => { void store(tracks.filter(track => track.id !== removing.id)).then(saved => { if (saved) { close(removing.id); setRemoving(undefined); } }); }}>Remove track</button></div></Dialog> : null}
+  </section>;
+}
+
 export function TracksPage({ controller }: { controller: WorkspaceController }) {
-  const profile = controller.workspace?.draft;
-  return <><header className="page-heading"><h1>Shape your search</h1><p>AI suggests the direction. You set the boundaries.</p></header>{controller.error ? <Notice error>{controller.error}</Notice> : null}<Steps current={profile ? 2 : 0} />
-    {profile ? <><Notice>These are editable search plans. Automated job discovery comes in the next milestone.</Notice><TrackEditor profile={profile} controller={controller} /></> : <section className="panel empty-state"><Search /><h2>Start with your experience</h2><p>Analyze your CV to get suggested roles and keywords grounded in your profile.</p><a className="button primary" href="#/profile">Import your CV<ArrowRight /></a></section>}
-  </>;
+  const workspace = controller.workspace!;
+  const profile = setupProgress(workspace).imported ? workspace.draft : undefined;
+  return <div className="page">
+    <PageIntro title="Search tracks">Each track is one kind of job Karva should look for.</PageIntro>
+    {controller.error ? <Notice tone="error">{controller.error}</Notice> : null}
+    <Steps workspace={workspace} current="tracks" />
+    {profile ? <TrackList key={profile.id} profile={profile} controller={controller} />
+      : <section className="card"><header className="card-head"><div><h2 className="card-title">Start with your CV</h2><p>Karva suggests search tracks once it has analysed your CV.</p></div><a className="button primary" href="#/profile">{workspace.document ? 'Analyse CV' : 'Import CV'} <ArrowRight /></a></header></section>}
+  </div>;
 }

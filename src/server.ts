@@ -44,7 +44,8 @@ export async function createWorkspaceApp(options: { dir: string; port?: number; 
     response.setHeader('referrer-policy', 'no-referrer');
     response.setHeader('x-content-type-options', 'nosniff');
     response.setHeader('x-frame-options', 'DENY');
-    response.setHeader('content-security-policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self' ws://127.0.0.1:*; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+    // Only the development server needs inline scripts and a reload socket.
+    response.setHeader('content-security-policy', `default-src 'self'; script-src 'self'${options.dev ? " 'unsafe-inline'" : ''}; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self'${options.dev ? ' ws://127.0.0.1:*' : ''}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`);
     const authority = new URL(origin).host;
     if (request.headers.host !== authority) { reply(response, 403, { error: 'This workspace only accepts its local address.' }); return; }
     const url = new URL(request.url ?? '/', origin);
@@ -99,6 +100,7 @@ export async function createWorkspaceApp(options: { dir: string; port?: number; 
       if (url.pathname === '/api/analysis' && request.method === 'POST') { reply(response, 202, await service.startAnalysis()); return; }
       if (url.pathname === '/api/analysis/cancel' && request.method === 'POST') { service.cancelAnalysis(); reply(response, 202, { cancelled: true }); return; }
       if (url.pathname === '/api/profile' && request.method === 'PATCH') { reply(response, 200, service.updateDraft(await jsonBody(request))); return; }
+      if (url.pathname === '/api/profile/answer' && request.method === 'POST') { reply(response, 200, service.answerQuestion(await jsonBody(request))); return; }
       if (url.pathname === '/api/profile/accept' && request.method === 'POST') {
         const body = z.object({ id: z.string().uuid(), revision: z.number().int().nonnegative() }).parse(await jsonBody(request));
         reply(response, 200, service.database.acceptDraft(body.id, body.revision)); return;
@@ -110,7 +112,8 @@ export async function createWorkspaceApp(options: { dir: string; port?: number; 
         reply(response, 200, { connected: false }); return;
       }
       if (url.pathname === '/api/auth/start' && request.method === 'POST') {
-        if (authorizationCompleting || (auth && !auth.consumed && auth.expires > Date.now())) throw new AppError(409, 'A sign-in is already open. Complete it or retry in five minutes.');
+        if (authorizationCompleting) throw new AppError(409, 'Sign-in is finishing. Wait a moment.');
+        // A new attempt replaces an abandoned one; callbacks for the old attempt no longer match its state.
         const previous = await loadCredentials(dir);
         auth = { attempt: newAttempt(`${origin}/auth/callback`, await hostId(dir), previous), startPath: `/auth/start/${randomBytes(24).toString('base64url')}`, expires: Date.now() + 300_000, started: false, consumed: false };
         reply(response, 200, { url: auth.startPath }); return;
@@ -132,7 +135,7 @@ export async function createWorkspaceApp(options: { dir: string; port?: number; 
       const root = resolve('dist');
       const path = resolve(root, `.${decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname)}`);
       if (!path.startsWith(root + '/')) throw new AppError(404, 'Page not found.');
-      const types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml' };
+      const types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png' };
       try { const content = await readFile(path); response.writeHead(200, { 'content-type': types[extname(path)] ?? 'application/octet-stream' }).end(content); }
       catch { throw new AppError(404, 'Page not found.'); }
     } catch (error) {

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { ArrowUpRight, Check, LoaderCircle, LockKeyhole, RefreshCw } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, LoaderCircle, LockKeyhole, PenLine, RefreshCw } from 'lucide-react';
 import type { WorkspaceController } from '../useWorkspace.ts';
 import { api } from '../api.ts';
-import { Notice } from '../components/Primitives.tsx';
+import { Notice, PageIntro } from '../components/Primitives.tsx';
 
 type Model = { slug: string; display_name: string };
 export function SettingsPage({ controller }: { controller: WorkspaceController }) {
@@ -13,6 +13,8 @@ export function SettingsPage({ controller }: { controller: WorkspaceController }
   const [connecting, setConnecting] = useState(false);
   const [modelError, setModelError] = useState('');
   const connected = !!workspace?.connection.connected;
+  // While reconnecting, the old connection still reads as connected; only a new token means sign-in finished.
+  const [previousExpiry, setPreviousExpiry] = useState<number>();
   useEffect(() => { setModel(workspace?.connection.model ?? ''); }, [workspace?.connection.model]);
   useEffect(() => {
     if (!connected) return;
@@ -23,10 +25,10 @@ export function SettingsPage({ controller }: { controller: WorkspaceController }
   }, [connected]);
   useEffect(() => {
     if (!connecting) return;
-    const poll = window.setInterval(() => { void refresh().then(data => { if (data.connection.connected) setConnecting(false); }).catch(() => {}); }, 2000);
+    const poll = window.setInterval(() => { void refresh().then(data => { if (data.connection.connected && data.connection.expiresAt !== previousExpiry) setConnecting(false); }).catch(() => {}); }, 2000);
     const timeout = window.setTimeout(() => setConnecting(false), 300_000);
     return () => { window.clearInterval(poll); window.clearTimeout(timeout); };
-  }, [connecting, refresh]);
+  }, [connecting, previousExpiry, refresh]);
   const connect = async () => {
     const popup = window.open('about:blank', '_blank');
     if (popup) popup.opener = null;
@@ -34,14 +36,22 @@ export function SettingsPage({ controller }: { controller: WorkspaceController }
       const { url } = await api<{ url: string }>('/auth/start', { method: 'POST' });
       if (popup) popup.location.href = url; else window.location.href = url;
     });
-    if (!success) popup?.close(); else setConnecting(true);
+    if (!success) popup?.close(); else { setPreviousExpiry(workspace?.connection.expiresAt); setConnecting(true); }
   };
-  return <><header className="page-heading"><h1>Settings</h1><p>Your account. Your AI. Your local workspace.</p></header>{controller.error ? <Notice error>{controller.error}</Notice> : null}
-    <div className="settings-section"><div className="settings-description"><h2>ChatGPT connection</h2><p>Use your own ChatGPT plan for profile analysis and future application drafts.</p><a className="text-link" href="https://chatgpt.com/#settings" target="_blank" rel="noreferrer">Manage access and usage in ChatGPT<ArrowUpRight /></a></div>
-      <section className="panel settings-panel"><div className="section-heading"><h3>{connected ? 'Your account is connected' : 'Connect your ChatGPT plan'}</h3><span className={`state-label ${connected ? 'positive' : ''}`}><span className={`status-dot ${connected ? 'connected' : ''}`} />{connected ? 'Connected' : 'Not connected'}</span></div><p>{workspace?.connection.email ?? 'Sign in in your browser. Your password stays with ChatGPT.'}</p>{connected ? <p className="helper">ChatGPT plan usage is enabled for this installation.</p> : null}
-      <button className="button secondary" data-oai-siwc-button disabled={busy || connecting} onClick={() => { void connect(); }}>{connecting ? <LoaderCircle className="spin" /> : connected ? <RefreshCw /> : <ArrowUpRight />}{connecting ? 'Complete sign-in in your browser' : connected ? 'Reconnect ChatGPT' : 'Continue with ChatGPT'}</button>
-    </section></div>
-    <div className="settings-section"><div className="settings-description"><h2>AI model</h2><p>Choose from the models your connected account makes available.</p></div><section className="panel settings-panel"><label className="field-label" htmlFor="model-select">Model for profile analysis</label><select id="model-select" value={model} disabled={!connected || loadingModels || busy} onChange={event => setModel(event.target.value)}>{models.length ? models.map(item => <option key={item.slug} value={item.slug}>{item.display_name || item.slug}</option>) : <option value={model}>{loadingModels ? 'Loading available models…' : model || 'Connect ChatGPT first'}</option>}</select>{modelError ? <Notice error>{modelError}</Notice> : null}<p className="helper">Requests use this account’s plan allowance. There is no automatic paid fallback.</p><button className="button primary" disabled={busy || !model || !models.length || model === workspace?.connection.model} onClick={() => { setError(''); void perform(() => api('/model', { method: 'POST', body: { model } })); }}><Check />{model && model === workspace?.connection.model ? 'Model saved' : 'Save model'}</button></section></div>
-    <div className="settings-section"><div className="settings-description"><h2>Documents & privacy</h2><p>A private workspace on this computer, with a clear boundary between reference style and facts.</p></div><section className="panel settings-panel"><div className="settings-note"><LockKeyhole /><div><h3>Local by default</h3><p>Your CV, drafts and accepted profile are stored on this computer. CV text is sent to ChatGPT only when you start analysis.</p></div></div><div className="settings-note"><Check /><div><h3>You approve the facts</h3><p>AI extraction produces a draft. Accepted profiles are saved as separate versions.</p></div></div><div className="settings-note"><Check /><div><h3>Your cover-letter sample sets the voice</h3><p>Its old roles and claims are excluded from your profile. New letters will use your accepted facts and the selected position.</p></div></div></section></div>
-  </>;
+  return <div className="page"><PageIntro title="Settings">Your ChatGPT account, the model Karva uses, and your data.</PageIntro>{controller.error ? <Notice tone="error">{controller.error}</Notice> : null}
+    <section className="settings-row"><div><h2 className="card-title">ChatGPT account</h2><p>Karva runs on your own ChatGPT plan.</p><a className="link" href="https://chatgpt.com/#settings" target="_blank" rel="noreferrer">Manage plan and usage<ArrowUpRight /></a></div>
+      <div className="card"><p className="state"><span className={`status-dot ${connected ? 'connected' : ''}`} />{connected ? `Connected${workspace?.connection.email ? ` as ${workspace.connection.email}` : ''}` : 'Not connected'}</p>
+        <p className="helper">{connecting ? 'Finish signing in in your browser. This page updates by itself. If you closed that page, start again.' : connected ? 'Reconnect if ChatGPT asks you to sign in again.' : 'You sign in in your browser. Karva never sees your password.'}</p>
+        <button className={`button ${connected || connecting ? 'secondary' : 'primary'}`} data-oai-siwc-button disabled={busy} onClick={() => { void connect(); }}>{connecting ? <LoaderCircle className="spin" /> : connected ? <RefreshCw /> : <ArrowUpRight />}{connecting ? 'Start again' : connected ? 'Reconnect ChatGPT' : 'Continue with ChatGPT'}</button></div></section>
+    <section className="settings-row"><div><h2 className="card-title">AI model</h2><p>Used to analyse your CV.</p></div>
+      <div className="card"><div className="field"><label htmlFor="model-select">Model</label><div className="select"><select id="model-select" value={model} disabled={!connected || loadingModels || busy} onChange={event => setModel(event.target.value)}>{models.length ? models.map(item => <option key={item.slug} value={item.slug}>{item.display_name || item.slug}</option>) : <option value={model}>{loadingModels ? 'Loading models…' : model || 'Connect ChatGPT first'}</option>}</select><ChevronDown /></div></div>
+        {modelError ? <Notice tone="error">{modelError}</Notice> : null}<p className="helper">Each analysis uses your plan’s allowance. Karva never switches to paid usage.</p>
+        <button className="button secondary" disabled={busy || !model || !models.length || model === workspace?.connection.model} onClick={() => { setError(''); void perform(() => api('/model', { method: 'POST', body: { model } })); }}>{model && model === workspace?.connection.model ? <><Check />Model saved</> : 'Save model'}</button></div></section>
+    <section className="settings-row"><div><h2 className="card-title">Your data</h2><p>What Karva keeps and what it shares.</p></div>
+      <div className="card">{[
+        { icon: LockKeyhole, title: 'Stored on this computer', text: 'Your CV and profile stay here. Only your CV text goes to ChatGPT, and only when you start an analysis.' },
+        { icon: Check, title: 'You approve every fact', text: 'Each profile you accept is saved as its own version.' },
+        { icon: PenLine, title: 'Your old cover letter is only a style guide', text: 'Karva never takes facts about you from it.' },
+      ].map(({ icon: Icon, title, text }) => <div className="note" key={title}><span className="tile"><Icon /></span><div><h3>{title}</h3><p>{text}</p></div></div>)}</div></section>
+  </div>;
 }

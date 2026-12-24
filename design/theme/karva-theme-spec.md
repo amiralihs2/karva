@@ -188,6 +188,10 @@ This **replaces** the earlier warm-beige theme (`karva-theme.html`), which felt 
 
 ---
 
+### Where this lives in the code
+
+`web/theme-tokens.css` holds every value and `web/styles.css` every shared component; pages add no styles of their own. Use the shared pieces in `web/components/` (`PageIntro`, `Steps`, `Notice`, `Dialog`, `FactReview`, `TagInput`, `TrackBadge`) before writing new ones. Facts are reviewed only through `FactReview`. A claim missing from the CV gets the warning notice and a "Not in CV" badge, and Confirm loses its primary style.
+
 ## 5. Layout
 
 - Content max width 1160px, side padding 24px (16px below 900px).

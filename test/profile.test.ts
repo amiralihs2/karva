@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { readCv } from '../src/documents.ts';
 import { buildProfile } from '../src/profile.ts';
-import { cleanValue, factFields, quoteSegments, sharedTrackFilters, trackNames } from '../src/facts.ts';
+import { cleanValue, factFields, isUnsupported, quoteSegments, setupProgress, sharedTrackFilters, trackNames } from '../src/facts.ts';
 import { WorkspaceDatabase } from '../src/database.ts';
 import { WorkspaceService } from '../src/workspace.ts';
 import { writeJson } from '../src/storage.ts';
@@ -148,4 +148,35 @@ test('analysis rejects overlap; cancellation and restart preserve honest run sta
   assert.equal(reopened.latestRun()?.status, 'failed');
   assert.match(reopened.latestRun()!.error!, /interrupted/);
   reopened.close(); await rm(dir, { recursive: true });
+});
+test('answers to review questions become confirmed facts; dismissed questions leave no fact', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'job-answer-test-'));
+  const service = new WorkspaceService(dir);
+  try {
+    const document = await service.importCv(await readFile(fixturePath), 'sample.docx');
+    const profile = buildProfile({ ...extracted, questions: ['Which weekly hours suit you?', 'Do you drive?'] }, document);
+    service.database.saveDraft(profile);
+    const answered = service.answerQuestion({ id: profile.id, revision: 0, question: 'Which weekly hours suit you?', answer: ' 20 hours ' });
+    const fact = answered.facts.at(-1)!;
+    assert.deepEqual([fact.label, fact.category, fact.value, fact.evidence, fact.origin, fact.status], ['Which weekly hours suit you?', 'answer', '20 hours', '20 hours', 'confirmation', 'accepted']);
+    assert.deepEqual(answered.questions, ['Do you drive?']);
+    assert.throws(() => service.answerQuestion({ id: profile.id, revision: 0, question: 'Do you drive?', answer: 'Yes' }), /another tab/);
+    assert.throws(() => service.answerQuestion({ id: profile.id, revision: 1, question: 'Which weekly hours suit you?', answer: '10' }), /already answered/);
+    const dismissed = service.answerQuestion({ id: profile.id, revision: 1, question: 'Do you drive?', answer: '' });
+    assert.equal(dismissed.facts.length, answered.facts.length); assert.deepEqual(dismissed.questions, []);
+    const edited = service.updateDraft({ ...dismissed, facts: dismissed.facts.map(item => item.id === fact.id ? { ...item, value: '15 hours' } : item) }).facts.at(-1)!;
+    assert.deepEqual([edited.value, edited.evidence, edited.origin], ['15 hours', '15 hours', 'confirmation']);
+  } finally { await service.close(); await rm(dir, { recursive: true }); }
+});
+test('setup steps are done only when their work is done, and track edits keep the profile accepted', async () => {
+  const document = await readCv(await readFile(fixturePath), 'sample.docx');
+  const draft = buildProfile(extracted, document);
+  assert.deepEqual(setupProgress({ document }), { imported: false, pending: 0, reviewed: false, profileAccepted: false, draftTracks: 0, tracksReady: false });
+  assert.deepEqual(setupProgress({ document, draft }), { imported: true, pending: 4, reviewed: false, profileAccepted: false, draftTracks: 1, tracksReady: false });
+  assert.equal(setupProgress({ document: { ...document, id: randomUUID() }, draft }).imported, false);
+  const accepted = { ...draft, facts: draft.facts.map(fact => ({ ...fact, status: 'accepted' as const })) };
+  const approved = { ...accepted, revision: 2, tracks: accepted.tracks.map(track => ({ ...track, approved: true })) };
+  assert.deepEqual(setupProgress({ document, draft: approved, accepted }), { imported: true, pending: 0, reviewed: true, profileAccepted: true, draftTracks: 0, tracksReady: true });
+  assert.equal(setupProgress({ document, draft: { ...approved, facts: approved.facts.map(fact => ({ ...fact, value: 'Changed' })) }, accepted }).profileAccepted, false);
+  assert.deepEqual(draft.facts.map(isUnsupported), [false, false, false, true]);
 });
