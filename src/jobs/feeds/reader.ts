@@ -13,18 +13,18 @@ function decode(body: Buffer, type: string) {
 
 /**
  * Reads the fixed career sites politely: one request at a time per host with a pause after each, no redirects, and a time and size limit.
- * A host that answers 401, 403 or 429 gets no further request from this reader.
+ * A host that answers 401, 403 or 429 gets no further request from this reader. Hosts with the same `server` count as one.
  */
 export function createFeedReader(options: { signal: AbortSignal; fetch?: typeof fetch; pause?: number }): FeedContext['read'] {
   const { signal, fetch: transport = fetch, pause = 1000 } = options;
   const lines = new Map<string, Promise<unknown>>(), ready = new Map<string, number>(), refused = new Set<string>();
-  async function get(url: URL, type: string, maxBytes: number) {
+  async function get(url: URL, type: string, maxBytes: number, key: string) {
     const limit = AbortSignal.timeout(timeout);
     try {
       const response = await transport(url.href, { headers: { accept: type, 'user-agent': 'Karva/1.0' }, redirect: 'error', signal: AbortSignal.any([signal, limit]) });
       if (!response.ok) {
         await response.body?.cancel().catch(() => {});
-        if ([401, 403, 429].includes(response.status)) { refused.add(url.host); throw new FeedRefused('The site does not want to be read right now. Karva leaves it alone for a while.'); }
+        if ([401, 403, 429].includes(response.status)) { refused.add(key); throw new FeedRefused('The site does not want to be read right now. Karva leaves it alone for a while.'); }
         throw new SourceError(response.status === 404 ? 'There is no job feed at this address.' : `The site did not answer correctly (HTTP ${response.status}).`, response.status);
       }
       const chunks: Uint8Array[] = [];
@@ -40,20 +40,20 @@ export function createFeedReader(options: { signal: AbortSignal; fetch?: typeof 
       throw new SourceError(limit.aborted ? 'The site took too long to answer.' : 'The site could not be reached.');
     }
   }
-  return async (address, { accept: type = accept, maxBytes = defaultBytes } = {}) => {
+  return async (address, { accept: type = accept, maxBytes = defaultBytes, server } = {}) => {
     signal.throwIfAborted();
     const url = URL.parse(address);
     if (!url || url.protocol !== 'https:' || url.username || url.password || url.port || !/\.[a-z][a-z\d-]*$/i.test(url.hostname)) throw new SourceError('This career page address is not valid.');
-    const before = lines.get(url.host);
+    const key = server ?? url.host, before = lines.get(key);
     const mine = (async () => {
       await before?.catch(() => {});
       signal.throwIfAborted();
-      if (refused.has(url.host)) throw new FeedRefused('The site does not want to be read right now. Karva leaves it alone for a while.');
-      const wait = (ready.get(url.host) ?? 0) - Date.now();
+      if (refused.has(key)) throw new FeedRefused('The site does not want to be read right now. Karva leaves it alone for a while.');
+      const wait = (ready.get(key) ?? 0) - Date.now();
       if (wait > 0) await sleep(wait, undefined, { signal }).catch(() => signal.throwIfAborted());
-      try { return await get(url, type, maxBytes); } finally { ready.set(url.host, Date.now() + pause); }
+      try { return await get(url, type, maxBytes, key); } finally { ready.set(key, Date.now() + pause); }
     })();
-    lines.set(url.host, mine);
+    lines.set(key, mine);
     return mine;
   };
 }

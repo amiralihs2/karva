@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import type { Ask, AskOptions } from '../src/ai.ts';
 import type { Fact, SearchTrack } from '../src/domain.ts';
-import { companyKey, inGermany, jobKey, relevance, titleWanted } from '../src/jobs/filter.ts';
+import { companyKey, inGermany, jobKey, knownTown, languageTwins, relevance, titleFit } from '../src/jobs/filter.ts';
 import { matchJobs, profileKey, rate, shareableFacts, verifyMatch } from '../src/jobs/match.ts';
 import { addressKey, runScout } from '../src/jobs/scout.ts';
 import type { Company, Lead, MatchOutput, Posting } from '../src/jobs/types.ts';
@@ -139,9 +139,42 @@ test('open jobs of a company feed stay when they are older, but move down', () =
 
 test('a title or address is sorted out only when it cannot fit', () => {
   const student = [track({ title: 'Data Science', titleDe: 'Werkstudent Datenanalyse', keywords: ['Machine Learning', 'SQL'], employmentTypes: ['Working student'] })];
-  for (const title of ['Werkstudent Data Analytics (m/w/d)', 'Datenanalyst', 'werkstudent-datenanalyse-muenchen-4711', 'Werkstudent Künstliche Intelligenz', 'werkstudent-kunstliche-intelligenz', 'SQL Developer', 'Werkstudent (m/w/d)']) assert.equal(titleWanted(title, student), true, title);
-  for (const title of ['Praktikum Data Science', 'Ausbildung Fachinformatiker Daten', 'Werkstudent Controlling', 'Pflegefachkraft', '/jobs/koch-kantine-123']) assert.equal(titleWanted(title, student), false, title);
-  assert.equal(titleWanted('Werkstudent Data', [{ ...student[0]!, enabled: false }]), false);
+  for (const title of ['Werkstudent Data Analytics (m/w/d)', 'Datenanalyst', 'werkstudent-datenanalyse-muenchen-4711', 'Werkstudent Künstliche Intelligenz', 'werkstudent-kunstliche-intelligenz', 'SQL Developer', 'Werkstudent (m/w/d)']) assert.ok(titleFit(title, student) > 0, title);
+  for (const title of ['Praktikum Data Science', 'Ausbildung Fachinformatiker Daten', 'Werkstudent Controlling', 'Pflegefachkraft', '/jobs/koch-kantine-123']) assert.equal(titleFit(title, student), 0, title);
+  assert.equal(titleFit('Werkstudent Data', [{ ...student[0]!, enabled: false }]), 0);
+});
+
+test('pages of better fitting titles are opened first', () => {
+  const tracks = [track({ title: 'Data Science', titleDe: '', keywords: ['Machine Learning', 'SQL'], employmentTypes: ['Working student', 'Internship'] })], fit = (title: string) => titleFit(title, tracks);
+  const order = ['Werkstudent Data Science', 'Praktikum KI', 'Werkstudent Data Entry und Data Reporting', 'Senior Data Scientist'];
+  assert.deepEqual([...order].reverse().sort((a, b) => fit(b) - fit(a)), order); assert.ok(fit(order.at(-1)!) >= 1);
+});
+
+test('a postcode is not a town, and a platform that never names one ranks lower', () => {
+  const swabia = [track({ locations: ['Heilbronn'] })];
+  for (const location of ['74172, Germany', '74076 70771, Germany']) assert.equal(score({ location, companyId: 'c1' }, swabia), score({ location: 'Germany', companyId: 'c1' }, swabia), location);
+  assert.equal(kept({ location: '74172 Neckarsulm, Germany' }, swabia), false);
+  assert.equal(score({ location: 'Germany', companyId: 'c1' }, swabia)! - score({ location: 'Germany' }, swabia)!, 15);
+  assert.equal(score({ location: 'Germany', companyId: 'c1' }), score({ location: 'Germany' }));
+  for (const town of ['Kiel', 'Frankfurt am Main', 'Wien', 'München']) assert.ok(knownTown(town), town);
+  for (const other of ['Data Science', 'SAP Berlin', 'Remote', '74172', '']) assert.equal(knownTown(other), false, other);
+});
+
+test('the German and the English version of one advert are one job, other openings stay', () => {
+  const de = (topic: string) => `Du arbeitest mit Python und SQL für das Team ${topic} und die Kollegen bei uns. Wir bieten dir Homeoffice und ${topic} mit Kubernetes, Airflow und Tableau.`;
+  const en = (topic: string) => `You work with Python and SQL for the team ${topic} and our colleagues. We offer you remote work and ${topic} with Kubernetes, Airflow and Tableau.`;
+  const item = (sourceId: string, description: string, values: Partial<Posting> = {}) => { const entry = posting({ sourceId, description, ...values }); return { posting: entry, key: jobKey(entry) }; };
+  const out = (...items: ReturnType<typeof item>[]) => [...languageTwins(items, ({ posting }) => posting.sourceId.startsWith('known') ? 1000 : 1)].map(({ posting }) => posting.sourceId);
+  assert.deepEqual(out(item('1', de('Vertrieb'), { title: 'Data Analyst (w/m/d)' }), item('2', en('Vertrieb'), { title: 'Data Analyst (f/m/d)' })), ['2']);
+  assert.deepEqual(out(item('1', de('Vertrieb')), item('known-2', en('Vertrieb'))), ['1']);
+  // One German and two different English texts are two openings.
+  const other = 'You support the logistics of our warehouse in the night shift and you are responsible for forklifts, pallets and the loading of trucks. Python and SQL are not needed for this.';
+  assert.deepEqual(out(item('1', de('Vertrieb')), item('2', en('Vertrieb')), item('3', other)), ['2']);
+  assert.deepEqual(out(item('1', de('Vertrieb')), item('2', de('Vertrieb')), item('3', en('Vertrieb'))), ['3']);
+  for (const values of [{ location: 'Hamburg' }, { title: 'Data Engineer' }, { source: 'adzuna' }]) assert.deepEqual(out(item('1', de('Vertrieb')), item('2', en('Vertrieb'), values)), []);
+  assert.deepEqual(out(item('1', 'Kurz.'), item('2', en('Vertrieb'))), []);
+  // Translations share at least names and tools; texts without any common ground are not one advert.
+  assert.deepEqual(out(item('1', 'Wir suchen dich für die Pflege und das Labor bei uns auf der Station.'), item('2', 'You drive trucks for the warehouse and you are paid by the hour.')), []);
 });
 
 test('a posting that names only the country passes for a city, a little lower', () => {

@@ -713,9 +713,9 @@ test('a refused thinking level names the part, uses nothing of the day and leave
   assert.equal(first.jobs.filter(job => job.matchError?.includes('“Job check”')).length, 4);
   refused = ['write']; asked.length = 0;
   const second = await search();
-  assert.deepEqual([asked.filter(kind => kind === 'write').length, second.run?.matched, second.usedToday], [1, 6, { matches: 6, drafts: 0 }]);
+  // A second job is tried, because the first posting could be the reason. After that the model is to blame.
+  assert.deepEqual([asked.filter(kind => kind === 'write').length, second.run?.matched, second.usedToday], [2, 6, { matches: 6, drafts: 0 }]);
   assert.match(second.run!.notes.join(), /“Writer” \(HTTP 400\)/);
-  // The next search tries the same job again, because nothing was wrong with it.
   refused = ['check']; jobs.updateSettings({ draftsPerDay: 1 });
   const third = await search(), { draft } = jobs.detail(third.jobs.find(job => job.draft)!.id);
   assert.deepEqual([third.run?.drafted, draft?.uncheckedByAi, draft?.checkerModel, draft?.model], [1, true, undefined, 'gpt-6.2-sol']);
@@ -723,6 +723,17 @@ test('a refused thinking level names the part, uses nothing of the day and leave
   assert.match(third.run!.notes.join(), /“Checker”/);
   assert.doesNotMatch(JSON.stringify([third, draft]), /secret body/);
   assert.equal(new Set(used.filter(entry => entry.startsWith('match'))).size, 1);
+});
+test('one posting that ChatGPT refuses does not stop the documents of other jobs, and another model tries it again', async t => {
+  let bad = true;
+  const { jobs, search, asked, workspace } = await setup(t, { models: team, reply: request => { if (bad && kindOf(request) === 'write' && request.prompt.includes('Bad GmbH')) throw new Error('ChatGPT inference failed (HTTP 400).'); },
+    jobs: [posting('bad', 'Working Student Data Engineering', { company_name: 'Bad GmbH' }), posting('good', 'Data Working Student', { company_name: 'Good GmbH' })] });
+  const drafted = () => jobs.snapshot().jobs.filter(job => job.draft).map(job => job.company), first = await search();
+  assert.deepEqual([drafted(), first.usedToday.drafts], [['Good GmbH'], 1]);
+  assert.match(first.run!.notes.join(), /refused to write the documents for “Working Student Data Engineering” at Bad GmbH/);
+  asked.length = 0; await search(); assert.equal(asked.includes('write'), false);
+  bad = false; await workspace.models.save({ choices: { write: { model: '', thinking: 'auto' } } });
+  await search(); assert.deepEqual(drafted().sort(), ['Bad GmbH', 'Good GmbH']);
 });
 
 const feed = (id: string, extra: Partial<Feed> = {}): Feed => ({ id, name: `Werk ${id}`, kind: 'successfactors', group: 'company', url: `https://${id}.example.org/feed`, every: 12, ...extra });
@@ -758,6 +769,44 @@ test('a job of a site that was not read is not taken for a closed one', async t 
   clock.late = true; hours(clock, 2); await search();
   const { job } = jobs.detail(id);
   assert.deepEqual([jobs.snapshot().jobs.length, job.url, job.alsoOn.map(other => other.url)], [1, url, ['https://jobs.example.org/werk/2']]);
+});
+test('a site that shows only its newest hits keeps jobs open for two weeks or until their deadline', async t => {
+  let later = false;
+  const list = [feed('teil', { partial: true }), feed('ganz')], day = 24, dates = { closesAt: new Date(Date.now() + 5 * 86_400_000).toISOString() };
+  const { jobs, search, clock } = await setup(t, { feeds: { list, read: async ({ id }) => later ? [listed(`${id}-new`, 'Neu AG', { title: 'Werkstudent Data Engineering Neu' })] : [listed(`${id}-1`, `${id} AG`), listed(`${id}-2`, `${id} AG`, { location: 'Hamburg', ...dates })] } });
+  onlyFeeds(jobs); await search(); later = true;
+  const open = () => jobs.store.jobs().filter(job => (jobs as unknown as { online(job: Job): boolean }).online(job)).map(job => job.sourceId).filter(id => !/new/.test(id));
+  hours(clock, 13); await search(); assert.deepEqual(open(), ['teil:teil-1', 'teil:teil-2']);
+  hours(clock, 5 * day); await search(); assert.deepEqual(open(), ['teil:teil-1']);
+  hours(clock, 8 * day); await search(); assert.deepEqual(open(), ['teil:teil-1']);
+  hours(clock, 1 * day); await search(); assert.deepEqual(open(), []);
+});
+test('two languages of one advert are stored once, also when one of them goes away', async t => {
+  const german = 'Du arbeitest mit Python und SQL für das Team und die Kollegen bei uns. Data Engineering mit Airflow und Kubernetes.', english = 'You work with Python and SQL for the team and our colleagues. Data engineering with Airflow and Kubernetes.';
+  let list = [listed('1-de', 'Werk AG', { description: german }), listed('1-en', 'Werk AG', { description: english })];
+  const { jobs, search, clock } = await setup(t, { feeds: { list: [feed('eins')], read: async () => list } });
+  onlyFeeds(jobs);
+  const ids = async () => { const { jobs: all } = await search(); hours(clock, 13); return all.map(job => job.sourceId); };
+  assert.deepEqual([await ids(), await ids()], [['eins:1-de'], ['eins:1-de']]);
+  list = [list[1]]; assert.deepEqual(await ids(), ['eins:1-en']);
+  // The one already known stays, even though the other one would now be chosen.
+  list = [listed('1-de', 'Werk AG', { description: german }), ...list]; assert.deepEqual(await ids(), ['eins:1-en']);
+});
+test('new search tracks do not bring every site forward, and the search says what follows', async t => {
+  let read = 0;
+  const { jobs, search, clock, workspace } = await setup(t, { feeds: { list: [feed('eins')], read: async (_, context) => { read++; context.waiting?.(3); return []; } } });
+  onlyFeeds(jobs); assert.deepEqual((await search()).run!.notes.filter(note => /pages|earlier/.test(note)), []);
+  const draft = workspace.database.draft()!;
+  workspace.updateDraft({ id: draft.id, revision: draft.revision, facts: draft.facts.map(({ id, value, status }) => ({ id, value, status })), tracks: draft.tracks.map(track => ({ ...track, keywords: ['statistics'] })) });
+  hours(clock, 2);
+  assert.match((await search()).run!.notes.join(), /1 career site was last read for your earlier search tracks/); assert.equal(read, 1);
+  hours(clock, 10); assert.doesNotMatch((await search()).run!.notes.join(), /earlier/); assert.equal(read, 2);
+});
+test('many unopened job pages are mentioned briefly', async t => {
+  const { jobs, search } = await setup(t, { feeds: { list: ['a', 'b', 'c', 'd', 'e'].map(id => feed(id)), read: async ({ id }, context) => { context.waiting?.(id.charCodeAt(0)); return []; } } });
+  Object.assign((jobs as unknown as { options: { feeds: { list: Feed[]; readers: object } } }).options.feeds, { list: ['a', 'b', 'c', 'd', 'e'].map(id => feed(id, { kind: 'jobposting' })), readers: { jobposting: async ({ id }: Feed, context: Parameters<FeedReader>[1]) => { context.waiting?.(id.charCodeAt(0)); return []; } } });
+  onlyFeeds(jobs);
+  assert.ok((await search()).run!.notes.includes('Karva opens job pages slowly, the best fitting ones first. More pages follow in later searches: 101 of Werk e, 100 of Werk d, 99 of Werk c and some of 2 more sites.'));
 });
 test('the same job from a job site and a career site stays one job', async t => {
   const { jobs, search } = await setup(t, { feeds: { list: [feed('muster')], read: async () => [listed('9', 'Muster Daten')] } });
@@ -816,6 +865,15 @@ test('keys: stored privately, never sent back, checked strictly and used from th
     assert.deepEqual(await loadSourceKeys(dir), {});
   } finally { await app.close(); }
   await writeFile(join(dir, 'source-keys.json'), 'broken'); assert.deepEqual(await loadSourceKeys(dir), {});
+});
+test('a Jooble key replaced during a search is asked in the next one', async t => {
+  let release!: () => void; const wait = new Promise<void>(done => { release = done; });
+  const { jobs, search, jooble, clock } = await setup(t, { env: { keys: { joobleKey: 'a'.repeat(36) } }, feeds: { list: [feed('eins')], read: async () => { await wait; return []; } } });
+  onlyFeeds(jobs); await jobs.startSearch(); await until(() => jooble.length > 0);
+  await new Promise(done => setTimeout(done, 20));
+  await jobs.saveKeys({ joobleKey: 'b'.repeat(36) }); release(); await jobs.settled();
+  const once = jooble.length; hours(clock, 1); await search(); assert.equal(jooble.length, once * 2);
+  hours(clock, 1); await search(); assert.equal(jooble.length, once * 2);
 });
 test('keys from the environment still work, and stored ones go first', async t => {
   const { jobs } = await setup(t, { env: { adzuna: { appId: 'env', appKey: 'env' }, jooble: 'environment-key-1234567890' } });

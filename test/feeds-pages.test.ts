@@ -30,12 +30,12 @@ const job = (extra: Record<string, unknown> = {}) => ({
   hiringOrganization: { '@type': 'Organization', name: 'Beispiel Daten GmbH' }, jobLocation: { '@type': 'Place', address: { addressLocality: 'Erlangen', addressRegion: 'BY', addressCountry: 'de' } }, ...extra,
 });
 const page = (data: unknown) => `<html><script>window.x = {"@type":"JobPosting"}</script><script type="application/ld+json">${typeof data === 'string' ? data : JSON.stringify(data)}</script></html>`;
-const read = (data: unknown, extra?: Partial<Feed>) => readJobPage(feed(extra), 'https://jobs.beispiel.test/job/1', page(data), now);
+const read = (data: unknown, extra?: Partial<Feed>) => readJobPage(feed(extra), 'https://jobs.beispiel.test/job/1', page(data))?.posting;
 
 test('a job page becomes one posting with plain text', () => {
   assert.deepEqual(read(job()), {
     source: 'beispiel', sourceId: 'job/1', url: 'https://jobs.beispiel.test/job/1', title: 'Werkstudent Data (m/w/d)', company: 'Beispiel Daten GmbH', location: 'Erlangen, Germany', remote: false,
-    description: 'SQL & Python\n\n- Reports', postedAt: '2026-12-20T00:00:00.000Z',
+    description: 'SQL & Python\n\n- Reports', postedAt: '2026-12-20T00:00:00.000Z', closesAt: '2027-02-01T00:00:00.000Z',
   });
 });
 
@@ -44,7 +44,7 @@ test('JSON-LD is found in lists, graphs, references and slightly broken data', (
   assert.equal(read({ '@graph': [{ '@type': 'WebPage' }, job({ '@type': ['Thing', 'http://schema.org/JobPosting'], hiringOrganization: { '@id': '#org' } }), { '@id': '#org', '@type': 'Organization', name: 'Muster SE' }] })?.company, 'Muster SE');
   assert.equal(read(JSON.stringify(job()).replace('SQL', 'SQL\n\t').replace(/}$/, ',}'))?.location, 'Erlangen, Germany');
   assert.match(read(JSON.stringify(job({ description: '<p>One</p><script src="x">' })))!.description, /^One/);
-  assert.equal(readJobPage(feed(), 'https://jobs.beispiel.test/job/1', page('{broken') + page(job()), now)?.title, 'Werkstudent Data (m/w/d)');
+  assert.equal(readJobPage(feed(), 'https://jobs.beispiel.test/job/1', page('{broken') + page(job()))?.posting?.title, 'Werkstudent Data (m/w/d)');
   for (const bad of ['{broken', 'null', '[]', { '@type': 'WebPage', title: 'x', description: 'y' }, job({ description: '' }), job({ title: '' })]) assert.equal(read(bad), undefined);
 });
 
@@ -62,10 +62,30 @@ test('several places, missing parts and remote jobs', () => {
   assert.equal(read(job({ hiringOrganization: { name: 'Corporate Functions' } }), { options: { company: 'site' } })?.company, 'Beispiel AG');
 });
 
-test('a job whose deadline is over is left out; the last day still counts', () => {
-  assert.equal(read(job({ validThrough: '2026-12-23' })), undefined);
-  assert.equal(read(job({ validThrough: '2026-12-24T11:00:00Z' })), undefined);
-  for (const open of ['2026-12-24', '2126-01-01', 'soon', undefined]) assert.ok(read(job({ validThrough: open })), String(open));
+test('a deadline is kept with the job, and the last day still counts', () => {
+  const closes = (validThrough: unknown) => read(job({ validThrough }))?.closesAt;
+  assert.equal(closes('2026-12-24T11:00:00Z'), '2026-12-24T11:00:00.000Z');
+  for (const date of ['2026-12-24', '2026-12-24T00:00:00Z']) assert.equal(closes(date), '2026-12-25T00:00:00.000Z');
+  for (const none of ['soon', undefined]) assert.equal(closes(none), undefined);
+});
+
+test('a remembered job disappears after its deadline, and an advert that was over already does not come up', async () => {
+  let at = now;
+  const memory = new Map<string, Posting | null>(), cache: FeedContext['cache'] = { get: (url, version) => memory.get(url + version), set: (url, version, posting) => { memory.set(url + version, posting); } };
+  const { asked, ...rest } = site((url) => url.pathname === '/sitemap.xml' ? sitemap([['https://jobs.beispiel.test/job/1'], ['https://jobs.beispiel.test/job/2']]) : page(job({ validThrough: url.pathname.endsWith('1') ? '2026-12-25' : '2026-12-20' })), { cache });
+  const run = async (days: number) => { at = new Date(now.getTime() + days * 86_400_000); asked.length = 0; return (await jobposting(feed(), { ...rest.context, now: at })).length; };
+  assert.equal(await run(0), 1); assert.equal(asked.length, 3);
+  assert.equal(await run(1), 1); assert.equal(asked.length, 1);
+  // Opened once more, because the employer may have extended the deadline.
+  assert.equal(await run(2), 0); assert.equal(asked.length, 2);
+  assert.equal(await run(3), 0); assert.equal(asked.length, 1);
+});
+
+test('a postcode is never shown as a town', () => {
+  const at = (address: object, extra: Partial<Feed> = {}, before = '') => readJobPage(feed(extra), 'https://jobs.beispiel.test/job/1', before + page(job({ jobLocation: { address: { postalCode: '74172', addressCountry: 'DE', ...address } } })))?.posting?.location;
+  assert.equal(at({}), 'Germany'); assert.equal(at({ addressLocality: '74172' }), 'Germany'); assert.equal(at({ addressLocality: 'Ulm' }), 'Ulm, Germany');
+  const { options } = feedById('schwarz-group')!, meta = '<meta name="description" content="Consultant ✓ Einstiegslevel: Berufserfahrene ✓ Standort: Neckarsulm"/>';
+  assert.equal(at({}, { options }, meta), 'Neckarsulm, Germany'); assert.equal(at({}, { options }), 'Germany');
 });
 
 test('titles in the address are checked before a page is opened, and only job pages of the same site are opened', async () => {
@@ -76,6 +96,27 @@ test('titles in the address are checked before a page is opened, and only job pa
   const found = await jobposting(feed({ options: { path: '/job/', titles: 'address' } }), context);
   assert.deepEqual(asked, ['https://jobs.beispiel.test/sitemap.xml', 'https://jobs.beispiel.test/job/werkstudent-data-1', 'https://jobs.beispiel.test/job/data%20analyst-3']);
   assert.deepEqual(found.map((entry) => entry.sourceId), ['job/werkstudent-data-1', 'job/data analyst-3']);
+});
+
+test('the best fitting pages are opened first, and jobs abroad last', async () => {
+  const names = ['munich/data-assistant', 'leeds/data-scientist', 'munich/data-scientist', 'unbekannt/data-scientist', 'munich/koch'];
+  const run = async (options: Feed['options']) => {
+    const { context, asked } = site((url) => url.pathname === '/sitemap.xml' ? sitemap(names.map((name) => [`https://jobs.beispiel.test/job/${name}`])) : page(job()), { wants: (title) => /scientist/.test(title) ? 80 : /data/.test(title) ? 10 : 0 });
+    await jobposting(feed({ options: { path: '/job/', titles: 'address', ...options } }), context);
+    return asked.slice(1).map((url) => url.slice('https://jobs.beispiel.test/job/'.length));
+  };
+  assert.deepEqual(await run({ place: 'address' }), ['munich/data-scientist', 'munich/data-assistant', 'unbekannt/data-scientist', 'leeds/data-scientist']);
+  assert.deepEqual(await run({}), ['munich/data-scientist', 'unbekannt/data-scientist', 'munich/data-assistant', 'leeds/data-scientist']);
+});
+
+test('a maintenance page is not remembered as "no job", and empty pages do not block the others', async () => {
+  let broken = true;
+  const entries = sitemap(Array.from({ length: 5 }, (_, index) => [`https://jobs.beispiel.test/job/${index}`])), { context, asked } = site((url) => url.pathname === '/sitemap.xml' ? entries : broken ? '<html>Wartungsarbeiten</html>' : page(job()));
+  const later = (hours: number) => ({ ...context, now: new Date(now.getTime() + hours * 3_600_000) });
+  await assert.rejects(jobposting(feed(), context), /cannot read/); assert.equal(asked.length, 4);
+  broken = false;
+  assert.equal((await jobposting(feed(), later(6))).length, 2);
+  assert.equal((await jobposting(feed(), later(25))).length, 5);
 });
 
 test('without titles every new page is opened once, newest first, with a limit per run', async () => {
@@ -101,17 +142,32 @@ test('without titles every new page is opened once, newest first, with a limit p
   assert.equal((await jobposting(ignoring, context)).length, 2); assert.equal(asked.length, 1);
 });
 
-test('a refusal ends the run at once, missing pages are remembered and repeated failures stop', async () => {
+test('a page that fails leaves the reading incomplete until it was read again', async () => {
+  let broken = true;
+  const waits: number[] = [], waiting = (pages: number) => { waits.push(pages); }, entries = sitemap([['https://jobs.beispiel.test/job/1', '2026-12-24']]);
+  const first = site((url) => url.pathname === '/sitemap.xml' ? entries : broken ? '<html>Wartungsarbeiten</html>' : page(job()), { waiting });
+  await jobposting(feed(), first.context).catch(() => []); assert.equal(waits.at(-1), 1);
+  await jobposting(feed(), { ...first.context, now: new Date(now.getTime() + 12 * 3_600_000) }).catch(() => []); assert.equal(waits.at(-1), 1); assert.equal(first.asked.length, 3);
+  broken = false;
+  assert.equal((await jobposting(feed(), { ...first.context, now: new Date(now.getTime() + 25 * 3_600_000) })).length, 1); assert.equal(waits.at(-1), 0);
+  let refusals = 0;
+  await jobposting(feed(), site((url) => url.pathname === '/sitemap.xml' ? entries : new FeedRefused('no'), { refused: () => { refusals++; } }).context).catch(() => []); assert.equal(refusals, 1);
+});
+
+test('a refusal ends the run at once but keeps what was found, missing pages are remembered and repeated failures stop', async () => {
   const entries = sitemap(Array.from({ length: 8 }, (_, index) => [`https://jobs.beispiel.test/job/${index}`]));
   const refused = site((url) => url.pathname === '/sitemap.xml' ? entries : url.pathname === '/job/1' ? new FeedRefused('no') : page(job()));
-  await assert.rejects(jobposting(feed(), refused.context), FeedRefused);
+  assert.equal((await jobposting(feed(), refused.context)).length, 1);
   assert.equal(refused.asked.length, 3);
+  // The job pages rest for a day; then the refused one comes last.
   const later = site((url) => url.pathname === '/sitemap.xml' ? entries : page(job()), { cache: refused.context.cache });
-  assert.equal((await jobposting(feed(), later.context)).length, 7);
+  assert.equal((await jobposting(feed(), later.context)).length, 1); assert.equal(later.asked.length, 1);
+  assert.equal((await jobposting(feed(), { ...later.context, now: new Date('2026-12-25T13:00:00Z') })).length, 8); assert.equal(later.asked.at(-1), 'https://jobs.beispiel.test/job/1');
+  await assert.rejects(jobposting(feed(), site((url) => url.pathname === '/sitemap.xml' ? entries : new FeedRefused('no')).context), FeedRefused);
 
   const gone = site((url) => url.pathname === '/sitemap.xml' ? entries : url.pathname === '/job/0' ? undefined : page(job()));
   assert.equal((await jobposting(feed(), gone.context)).length, 7);
-  assert.equal(gone.memory.get('https://jobs.beispiel.test/job/0|'), null);
+  gone.asked.length = 0; await jobposting(feed(), gone.context); assert.equal(gone.asked.length, 1);
 
   const down = site((url) => url.pathname === '/sitemap.xml' ? entries : new SourceError('The site took too long to answer.'));
   await assert.rejects(jobposting(feed(), down.context), /took too long/);
@@ -177,20 +233,25 @@ test('Phenom: reads the embedded list, and discards an answer that ignored the s
   await assert.rejects(phenom(enbw, site(() => '<html></html>').context), /cannot read/);
 });
 
-test('GermanTechJobs: company from the title, no salary, no invented place', async () => {
+test('GermanTechJobs: company and known towns from the title, no salary, no invented place', async () => {
   const item = (title: string, name: string, text = '') => `<item><title><![CDATA[${title}]]></title><link>https://germantechjobs.de/jobs/${name}?utm_source=rss&amp;utm_medium=rss</link><pubDate>Wed, 23 Dec 2026 19:48:19 GMT</pubDate><description><![CDATA[<p><b>Salary: 60.000 - 80.000 € per year</b></p> <b>Requirements:</b><ul><li>SQL</li></ul>${text}]]></description></item>`;
   const { context, limits } = site(() => `<rss><channel>${item('Data Engineer @ Home (m/w/d) - Kiel @ Muster &amp; Co. KG [60.000 - 80.000 €]', 'a')}${item('Koch @ Muster [1 €]', 'b')}${item('Data without company', 'c')}</channel></rss>`);
   const [found, ...rest] = await germantechjobs(feed({ kind: 'germantechjobs', group: 'platform', url: 'https://germantechjobs.de/rss' }), context);
   assert.deepEqual(rest, []);
-  assert.deepEqual(found, { source: 'beispiel', sourceId: 'a', url: 'https://germantechjobs.de/jobs/a', title: 'Data Engineer @ Home (m/w/d) - Kiel', company: 'Muster & Co. KG', location: 'Germany', remote: false, description: 'Requirements:\n\n- SQL', postedAt: '2026-12-23T19:48:19.000Z' });
+  assert.deepEqual(found, { source: 'beispiel', sourceId: 'a', url: 'https://germantechjobs.de/jobs/a', title: 'Data Engineer @ Home (m/w/d)', company: 'Muster & Co. KG', location: 'Kiel, Germany', remote: false, description: 'Requirements:\n\n- SQL', postedAt: '2026-12-23T19:48:19.000Z' });
   assert.ok(limits[0]! > 15_000_000);
+  const endings: [string, string, string][] = [['Data - Schönaich', 'Data', 'Schönaich, Germany'], ['Data - Frankfurt am Main und Berlin', 'Data', 'Frankfurt am Main, Germany; Berlin, Germany'], ['Data - Wien', 'Data', 'Wien'], ...['Data - Hybrid', 'Data - Payment Berlin', 'Data-Kiel'].map((name): [string, string, string] => [name, name, 'Germany'])];
+  for (const [title, name, place] of endings) {
+    const [only] = await germantechjobs(feed({ url: 'https://germantechjobs.de/rss' }), site(() => `<rss>${item(`${title} @ Muster`, 'x')}</rss>`).context);
+    assert.deepEqual([only?.title, only?.location.replace('Frankfurt am Main; Berlin, Germany', 'Frankfurt am Main, Germany; Berlin, Germany')], [name, place]);
+  }
 });
 
 test('hostile pages are read in reasonable time', () => {
   const started = Date.now();
   for (const part of ['<script', '<script type="application/ld+json">', '<script type="application/ld+json">{', '<script>[', '[', '{"@graph":[', ',\n']) {
-    readJobPage(feed(), 'https://jobs.beispiel.test/job/1', part.repeat(60_000), now);
-    readJobPage(feed(), 'https://jobs.beispiel.test/job/1', page(part.repeat(60_000)), now);
+    readJobPage(feed(), 'https://jobs.beispiel.test/job/1', part.repeat(60_000));
+    readJobPage(feed(), 'https://jobs.beispiel.test/job/1', page(part.repeat(60_000)));
   }
   assert.ok(Date.now() - started < 5000, `${Date.now() - started} ms`);
 });
@@ -208,5 +269,9 @@ test('every feed in the registry is complete, polite and allowed', () => {
     assert.ok(entry.every >= (entry.kind === 'successfactors' || entry.group === 'research' ? 12 : 6), entry.id);
     if (entry.kind === 'jobposting') assert.ok(entry.options?.path && entry.options.path !== '/', entry.id);
   }
+  assert.deepEqual([...new Set(feeds.filter((entry) => entry.partial).map((entry) => entry.kind))].sort(), ['bmw', 'eightfold', 'phenom']);
+  assert.ok(feeds.every((entry) => !!entry.partial === ['bmw', 'eightfold', 'phenom'].includes(entry.kind)));
+  assert.equal(feeds.filter((entry) => entry.server === 'bite').length, 9);
+  assert.deepEqual(feeds.filter((entry) => entry.options?.dates === 'none').map((entry) => entry.id).sort(), ['basf', 'dlr', 'man', 'voith']);
   assert.equal(feedById('unknown'), undefined); assert.equal(feedById('toString'), undefined);
 });

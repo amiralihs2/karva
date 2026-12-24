@@ -141,8 +141,18 @@ export const groupNames: Record<SourceGroup, string> = { platform: 'Job sites', 
 /** Job sites Karva asks directly. They are switched in the settings, not in the company list. */
 export const jobSites = [{ key: 'arbeitnow', name: 'Arbeitnow' }, { key: 'himalayas', name: 'Himalayas (remote jobs)' }, { key: 'adzuna', name: 'Adzuna' }, { key: 'jooble', name: 'Jooble' }] as const;
 export type JobSite = typeof jobSites[number]['key'];
+/** Job sites that need the user's own key. The address must lead to a key that works for Germany: Jooble gives keys out per country. */
+export const keySites = [
+  { site: 'adzuna', name: 'Adzuna', url: 'https://developer.adzuna.com', fields: [['adzunaAppId', 'App ID'], ['adzunaAppKey', 'App key']] },
+  { site: 'jooble', name: 'Jooble', url: 'https://de.jooble.org/api/about', help: 'The key must be for Germany.', fields: [['joobleKey', 'Key']] },
+] as const;
+export type KeySite = typeof keySites[number]['site'];
+/** When each key was last changed. */
+export type KeysSaved = Partial<Record<KeySite, string>>;
+/** A search that started before the key was changed says nothing about the new key. */
+export const beforeKey = (run: Pick<SearchRun, 'startedAt'> | undefined, source: string, saved: KeysSaved) => { const at = saved[source as KeySite]; return !!at && (!run || Date.parse(run.startedAt) < Date.parse(at)); };
 export type SourceRow = {
-  id: string; name: string; group: SourceGroup; enabled: boolean; site?: JobSite; company?: Company; needsKey?: boolean;
+  id: string; name: string; group: SourceGroup; enabled: boolean; site?: JobSite; company?: Company; needsKey?: boolean; newKey?: boolean;
   openJobs?: number; checkedAt?: string; error?: string; pausedUntil?: string;
 };
 const groupOf = (company: Company): SourceGroup => company.provider === 'feed' || company.origin === 'starter' ? company.group ?? 'company' : 'own';
@@ -151,10 +161,10 @@ const paused = (row: SourceRow, now: Date) => !!row.pausedUntil && Date.parse(ro
 const troubled = (row: SourceRow, now: Date) => paused(row, now) || !!row.error;
 
 /** Everything Karva can read, as one list. Sources with a problem come first in their group, then by name. */
-export function sourceRows({ settings, companies, run, adzunaReady, joobleReady }: Pick<JobsSnapshot, 'settings' | 'companies' | 'run' | 'adzunaReady' | 'joobleReady'>, now = new Date()): SourceRow[] {
+export function sourceRows({ settings, companies, run, adzunaReady, joobleReady }: Pick<JobsSnapshot, 'settings' | 'companies' | 'run' | 'adzunaReady' | 'joobleReady'>, now = new Date(), saved: KeysSaved = {}): SourceRow[] {
   const sites = jobSites.map(({ key, name }): SourceRow => {
-    const report = run?.sources.find(source => source.source === key), needsKey = key === 'adzuna' ? !adzunaReady : key === 'jooble' && !joobleReady;
-    return { id: key, name, group: 'platform', site: key, needsKey, enabled: !needsKey && settings.sources[key] !== false, ...report && !needsKey ? { checkedAt: run!.finishedAt ?? run!.startedAt, ...report.error || report.status === 'failed' ? { error: report.error ?? 'Did not answer.' } : {} } : {} };
+    const needsKey = key === 'adzuna' ? !adzunaReady : key === 'jooble' && !joobleReady, newKey = !needsKey && beforeKey(run, key, saved), report = newKey ? undefined : run?.sources.find(source => source.source === key);
+    return { id: key, name, group: 'platform', site: key, needsKey, newKey, enabled: !needsKey && settings.sources[key] !== false, ...report && !needsKey ? { checkedAt: run!.finishedAt ?? run!.startedAt, ...report.error || report.status === 'failed' ? { error: report.error ?? 'Did not answer.' } : {} } : {} };
   });
   return [...sites, ...companies.map((company): SourceRow => ({ id: company.id, name: company.name, group: groupOf(company), company, enabled: company.enabled, openJobs: company.openJobs, checkedAt: company.checkedAt, error: company.error, pausedUntil: company.pausedUntil }))]
     .sort((a, b) => Number(troubled(b, now)) - Number(troubled(a, now)) || a.name.localeCompare(b.name, 'de', { numeric: true }));
@@ -163,6 +173,7 @@ export const findSources = (rows: SourceRow[], text: string) => { const words = 
 export function sourceState(row: SourceRow, now = new Date()): { text: string; problem?: string } {
   if (row.needsKey) return { text: 'Needs a free key' };
   if (!row.enabled) return { text: 'Off' };
+  if (row.newKey) return { text: 'New key, used in the next search' };
   const checked = row.checkedAt ? ago(row.checkedAt, now) : '';
   if (paused(row, now)) return { text: `Paused until ${dayOf(row.pausedUntil!) === today(now) ? clockFormat.format(new Date(row.pausedUntil!)) : dayFormat.format(new Date(row.pausedUntil!))}`, problem: row.error ?? 'The site refused Karva, so Karva leaves it alone for now.' };
   if (row.error) return { text: `Failed ${checked}`.trim(), problem: row.error };

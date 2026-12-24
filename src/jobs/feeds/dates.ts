@@ -24,3 +24,9 @@ export function anyDate(value: unknown): string | undefined {
   if (java) return months.includes(java[1]!.toLowerCase()) ? build(java[5]!, java[1]!, java[2]!, java[3], java[4]) : undefined;
   return isoDate(text);
 }
+
+/** When a deadline is over. A date without a time, or with midnight as its time, means the end of that day. */
+export function lastMoment(value: unknown): string | undefined {
+  const date = anyDate(value);
+  return date && (typeof value === 'number' || /\d:\d\d/.test(String(value)) && !/[T ]00:00(?::00)?/.test(String(value)) ? date : new Date(Date.parse(date) + 86_400_000).toISOString());
+}

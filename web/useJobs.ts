@@ -41,7 +41,8 @@ export function useJobs(ready: boolean) {
     catch (error) { setErrors(previous => ({ ...previous, [name]: (error as Error).message })); return undefined; }
     finally { setPending(names => { const index = names.indexOf(name); return names.filter((_, position) => position !== index); }); }
   }, [refresh]);
-  const clearErrors = useCallback(() => setErrors(previous => Object.keys(previous).length ? {} : previous), []);
+  /** Without a name all errors go, as when the page changes. */
+  const clearErrors = useCallback((name?: string) => setErrors(previous => !(name ? previous[name] : Object.keys(previous).length) ? previous : name ? (({ [name]: _, ...rest }) => rest)(previous) : {}), []);
   const change = useCallback((id: string, patch: JobChange, name = `job:${id}`) => act(name, () => api<Job>(`/jobs/${id}`, { method: 'PATCH', body: patch })), [act]);
   return { snapshot, loadError, refresh, act, change, clearErrors, busy: (name: string) => pending.includes(name), error: (name: string) => errors[name] ?? '' };
 }

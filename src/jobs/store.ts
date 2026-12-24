@@ -10,7 +10,7 @@ import {
 const webUrl = z.string().max(2000).regex(/^https?:\/\//i);
 const jobSchema: z.ZodType<Job> = z.object({
   id: z.uuid(), key: z.string(), source: z.string(), sourceId: z.string(), url: z.union([webUrl, z.literal('')]), title: z.string(), company: z.string(), location: z.string(), remote: z.boolean(),
-  description: z.string(), postedAt: z.string().optional(), foundAt: z.string(), lastSeenAt: z.string(), companyId: z.string().optional(),
+  description: z.string(), postedAt: z.string().optional(), foundAt: z.string(), lastSeenAt: z.string(), companyId: z.string().optional(), closesAt: z.string().optional(),
   alsoOn: z.array(z.object({ source: z.string(), url: webUrl })), trackIds: z.array(z.string()), relevance: z.number(),
   match: matchOutputSchema.omit({ jobId: true }).extend({ score: z.number(), verdict: z.enum(['apply', 'maybe', 'skip']), profileKey: z.string(), model: z.string(), at: z.string(), dropped: z.number().optional() }).optional(),
   matchError: z.string().optional(), ownText: z.boolean().optional(), stage: z.enum(stages), notes: z.string(), nextAction: z.string(), nextActionAt: z.string().optional(), appliedAt: z.string().optional(),
@@ -30,7 +30,7 @@ const draftSchema: z.ZodType<Draft> = z.object({
 });
 const companySchema: z.ZodType<Company> = z.object({
   id: z.uuid(), name: z.string(), provider: z.enum([...boardProviders, 'feed']), slug: z.string().regex(slugPattern), origin: z.enum(['starter', 'scout', 'user']), group: z.enum(['company', 'research', 'health', 'platform']).optional(),
-  enabled: z.boolean(), checkedAt: z.string().optional(), openJobs: z.number().optional(), error: z.string().optional(), pausedUntil: z.string().optional(), checkedFor: z.string().optional(),
+  enabled: z.boolean(), checkedAt: z.string().optional(), openJobs: z.number().optional(), error: z.string().optional(), pausedUntil: z.string().optional(), checkedFor: z.string().optional(), retry: z.boolean().optional(), partial: z.boolean().optional(),
 });
 const leadSchema: z.ZodType<Lead> = z.object({
   id: z.uuid(), kind: z.enum(['company', 'post']), title: z.string(), company: z.string(), url: webUrl, location: z.string(), reason: z.string(), foundAt: z.string(),
@@ -42,7 +42,7 @@ const runSchema: z.ZodType<SearchRun> = z.object({
   found: z.number(), added: z.number(), matched: z.number(), drafted: z.number(), leads: z.number(), notes: z.array(z.string()), error: z.string().optional(), aiStopped: z.string().optional(),
 });
 const pageSchema: z.ZodType<Posting> = z.object({
-  source: z.string(), sourceId: z.string(), url: webUrl, title: z.string(), company: z.string(), location: z.string(), remote: z.boolean(), description: z.string(), postedAt: z.string().optional(), companyId: z.string().optional(),
+  source: z.string(), sourceId: z.string(), url: webUrl, title: z.string(), company: z.string(), location: z.string(), remote: z.boolean(), description: z.string(), postedAt: z.string().optional(), companyId: z.string().optional(), closesAt: z.string().optional(),
 });
 const storedPrompts = z.object({ custom: z.array(promptInputSchema.extend({ id: z.uuid() })), defaults: z.partialRecord(z.enum(promptKinds), z.string()) });
 const usageSchema = z.object({ day: z.string(), matches: z.number(), drafts: z.number(), scouted: z.boolean(), scoutFailed: z.boolean().optional() });

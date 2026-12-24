@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { ArrowUpRight, ChevronDown, LoaderCircle, Plus, Trash2 } from 'lucide-react';
 import type { Company, JobSettings, JobsSnapshot } from '../../src/jobs/types.ts';
 import { api } from '../api.ts';
-import { counted, findSources, groupNames, groupState, jobSites, providerNames, sourceGroups, sourceRows, sourceState, type SourceGroup, type SourceRow } from '../jobs.ts';
+import { counted, findSources, groupNames, groupState, jobSites, keySites, providerNames, sourceGroups, sourceRows, sourceState, type KeySite, type SourceGroup, type SourceRow } from '../jobs.ts';
+import { keySaved, keysSaved } from '../keys.ts';
 import type { JobsController } from '../useJobs.ts';
 import { useUnsaved } from '../unsaved.ts';
 import { useShown } from './JobParts.tsx';
@@ -48,7 +49,7 @@ function AddCompany({ jobs, onAdded }: { jobs: JobsController; onAdded: () => vo
     if (company) { setValue({ url: '', name: '' }); setAdded(company.name); setOpen(false); onAdded(); focusSoon('add-company'); }
   };
   return <>{added ? <Notice>{added} added under “{groupNames.own}”. Karva reads it in the next search.</Notice> : null}
-    {!open ? <button className="button secondary" id="add-company" onClick={() => { setAdded(''); setOpen(true); focusSoon('company-url'); }}><Plus />Add a company</button>
+    {!open ? <button className="button secondary" id="add-company" onClick={() => { setAdded(''); setValue({ url: '', name: '' }); jobs.clearErrors('company'); setOpen(true); focusSoon('company-url'); }}><Plus />Add a company</button>
       : <form className="stack full" onSubmit={event => { event.preventDefault(); void add(); }}>
         <div className="field"><label htmlFor="company-url">Address of its job page</label><input id="company-url" inputMode="url" required maxLength={400} value={value.url} placeholder="https://jobs.lever.co/company" aria-describedby="company-help" onChange={event => setValue({ ...value, url: event.target.value })} /><p className="helper" id="company-help">Works with {names.slice(0, -1).join(', ')} and {names.at(-1)} pages.</p></div>
         <div className="field"><label htmlFor="company-name">Name (optional)</label><input id="company-name" maxLength={100} value={value.name} onChange={event => setValue({ ...value, name: event.target.value })} /></div>
@@ -58,7 +59,7 @@ function AddCompany({ jobs, onAdded }: { jobs: JobsController; onAdded: () => vo
 
 export function JobSources({ snapshot, jobs, onKey }: { snapshot: JobsSnapshot; jobs: JobsController; onKey: (site: KeySite) => void }) {
   const [text, setText] = useState(''), [removing, setRemoving] = useState<Company>();
-  const wanted = text.trim(), rows = sourceRows(snapshot), found = findSources(rows, wanted), name = removing ? `source:${removing.id}` : '';
+  const wanted = text.trim(), rows = sourceRows(snapshot, undefined, keysSaved()), found = findSources(rows, wanted), name = removing ? `source:${removing.id}` : '';
   const showKey = (site: KeySite) => { onKey(site); focusSoon(`key-${site}-0`); };
   return <div className="card">
     {snapshot.settings.sources.companies ? null : <Notice tone="warning">Career pages are switched off, so Karva reads at most {jobSites.slice(0, -1).map(site => site.name.replace(/ \(.*/, '')).join(', ')} and {jobSites.at(-1)!.name}. <button className="link" disabled={jobs.busy('career')} onClick={() => { void jobs.act('career', () => setSites({ companies: true })); }}>Switch them on</button></Notice>}
@@ -71,31 +72,33 @@ export function JobSources({ snapshot, jobs, onKey }: { snapshot: JobsSnapshot; 
   </div>;
 }
 
-export type KeySite = 'adzuna' | 'jooble';
-const keySites = [
-  { site: 'adzuna', name: 'Adzuna', url: 'https://developer.adzuna.com', fields: [['adzunaAppId', 'App ID'], ['adzunaAppKey', 'App key']] },
-  { site: 'jooble', name: 'Jooble', url: 'https://jooble.org/api/about', fields: [['joobleKey', 'Key']] },
-] as const;
 type KeyName = typeof keySites[number]['fields'][number][0];
+type Keys = Partial<Record<KeyName, string>>;
+
+/** Exists only while it is open, so every opening starts empty and without the error of the last try. */
+function KeyForm({ item, jobs, send, onClose }: { item: typeof keySites[number]; jobs: JobsController; send: (keys: Keys) => Promise<unknown>; onClose: () => void }) {
+  const [value, setValue] = useState<Keys>({}), { site, name, url } = item, fields: readonly (readonly [KeyName, string])[] = item.fields, action = `keys:${site}`, busy = jobs.busy(action), error = jobs.error(action);
+  useUnsaved(fields.some(([key]) => !!value[key]?.trim()));
+  const save = async () => { if (await send(Object.fromEntries(fields.map(([key]) => [key, value[key]!.trim()])))) onClose(); };
+  return <form className="stack full" autoComplete="off" onSubmit={event => { event.preventDefault(); void save(); }}>
+    <p className="helper"><a className="link" href={url} target="_blank" rel="noreferrer">Get a free key from {name}<ArrowUpRight /></a> {'help' in item ? `${item.help} ` : ''}Read the site’s terms there. Karva keeps the key on this computer and sends it only to {name}.</p>
+    <div className={fields.length > 1 ? 'form-pair' : undefined}>{fields.map(([key, label], index) => <div className="field" key={key}><label htmlFor={`key-${site}-${index}`}>{name} {label.charAt(0).toLowerCase() + label.slice(1)}</label><input id={`key-${site}-${index}`} type="password" autoComplete="off" spellCheck={false} required maxLength={200} value={value[key] ?? ''} onChange={event => setValue({ ...value, [key]: event.target.value })} /></div>)}</div>
+    {error ? <Notice tone="error">{error}</Notice> : null}
+    <div className="actions"><button className="button primary" disabled={busy || fields.some(([key]) => !value[key]?.trim())}>{busy ? <LoaderCircle className="spin" /> : null}Save {fields.length > 1 ? 'keys' : 'key'}</button><button type="button" className="button ghost" disabled={busy} onClick={onClose}>Cancel</button></div></form>;
+}
 
 /** Keys only travel to the server. It never sends them back, so a saved key is shown as “Saved” and the fields stay empty. */
 function KeyItem({ item, ready, open, onOpen, jobs }: { item: typeof keySites[number]; ready: boolean; open: boolean; onOpen: (site?: KeySite) => void; jobs: JobsController }) {
-  const [value, setValue] = useState<Partial<Record<KeyName, string>>>({}), [asking, setAsking] = useState(false), [removed, setRemoved] = useState(false);
-  const { site, name, url } = item, fields: readonly (readonly [KeyName, string])[] = item.fields, action = `keys:${site}`, busy = jobs.busy(action), error = jobs.error(action);
-  useUnsaved(open && fields.some(([key]) => !!value[key]?.trim()));
-  const send = (keys: Partial<Record<KeyName, string>>) => jobs.act(action, async () => { await api('/jobs/keys', { method: 'PUT', body: keys }); return true; });
-  const close = () => { setValue({}); onOpen(undefined); focusSoon(`key-${site}`); };
-  const save = async () => { setRemoved(false); if (await send(Object.fromEntries(fields.map(([key]) => [key, value[key]!.trim()])))) close(); };
-  const remove = async () => { if (await send(Object.fromEntries(fields.map(([key]) => [key, ''])))) { setAsking(false); setRemoved(true); focusSoon(`key-${site}`); } };
+  const [asking, setAsking] = useState(false), [removed, setRemoved] = useState(false);
+  const { site, name } = item, action = `keys:${site}`, busy = jobs.busy(action), { clearErrors } = jobs;
+  useLayoutEffect(() => clearErrors(action), [open, asking, action, clearErrors]);
+  const send = (keys: Keys) => { setRemoved(false); return jobs.act(action, async () => { await api('/jobs/keys', { method: 'PUT', body: keys }); keySaved(site); return true; }); };
+  const remove = async () => { if (await send(Object.fromEntries(item.fields.map(([key]) => [key, ''])))) { setAsking(false); setRemoved(true); focusSoon(`key-${site}`); } };
   return <li><div className="key-head"><h3>{name}</h3><span className={`badge ${ready ? 'approved' : ''}`}>{ready ? 'Saved' : 'No key yet'}</span>
-    {open ? null : <div className="actions"><button className="button secondary small" id={`key-${site}`} onClick={() => { setValue({}); onOpen(site); focusSoon(`key-${site}-0`); }}>{ready ? 'Replace' : 'Add key'}<span className="visually-hidden"> for {name}</span></button>{ready ? <button className="button ghost small" disabled={busy} onClick={() => setAsking(true)}>Remove<span className="visually-hidden"> key for {name}</span></button> : null}</div>}</div>
+    {open ? null : <div className="actions"><button className="button secondary small" id={`key-${site}`} disabled={busy} onClick={() => { onOpen(site); focusSoon(`key-${site}-0`); }}>{ready ? 'Replace' : 'Add key'}<span className="visually-hidden"> for {name}</span></button>{ready ? <button className="button ghost small" disabled={busy} onClick={() => setAsking(true)}>Remove<span className="visually-hidden"> key for {name}</span></button> : null}</div>}</div>
     {removed && ready ? <Notice tone="warning">Karva still gets a key for {name} from the way it is started on this computer.</Notice> : null}
-    {open ? <form className="stack full" autoComplete="off" onSubmit={event => { event.preventDefault(); void save(); }}>
-      <p className="helper"><a className="link" href={url} target="_blank" rel="noreferrer">Get a free key from {name}<ArrowUpRight /></a> Read the site’s terms there. Karva keeps the key on this computer and sends it only to {name}.</p>
-      <div className={fields.length > 1 ? 'form-pair' : undefined}>{fields.map(([key, label], index) => <div className="field" key={key}><label htmlFor={`key-${site}-${index}`}>{name} {label.charAt(0).toLowerCase() + label.slice(1)}</label><input id={`key-${site}-${index}`} type="password" autoComplete="off" spellCheck={false} required maxLength={200} value={value[key] ?? ''} onChange={event => setValue({ ...value, [key]: event.target.value })} /></div>)}</div>
-      {error ? <Notice tone="error">{error}</Notice> : null}
-      <div className="actions"><button className="button primary" disabled={busy || fields.some(([key]) => !value[key]?.trim())}>{busy ? <LoaderCircle className="spin" /> : null}Save {fields.length > 1 ? 'keys' : 'key'}</button><button type="button" className="button ghost" disabled={busy} onClick={close}>Cancel</button></div></form> : null}
-    {asking ? <Dialog title={`Remove the ${name} key?`} error={error} onClose={() => setAsking(false)}><p className="helper">Karva stops searching {name}. Jobs you already have stay.</p>
+    {open ? <KeyForm item={item} jobs={jobs} send={send} onClose={() => { onOpen(undefined); focusSoon(`key-${site}`); }} /> : null}
+    {asking ? <Dialog title={`Remove the ${name} key?`} error={jobs.error(action)} onClose={() => setAsking(false)}><p className="helper">Karva stops searching {name}. Jobs you already have stay.</p>
       <div className="actions"><button className="button secondary" onClick={() => setAsking(false)}>Cancel</button><button className="button primary" disabled={busy} onClick={() => { void remove(); }}>Remove key</button></div></Dialog> : null}</li>;
 }
 export function JobKeys({ snapshot, jobs, open, onOpen }: { snapshot: JobsSnapshot; jobs: JobsController; open?: KeySite; onOpen: (site?: KeySite) => void }) {

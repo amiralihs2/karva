@@ -137,3 +137,29 @@ test('the CV reader uses its own model and level, and names itself when ChatGPT 
   assert.doesNotMatch(JSON.stringify(refused), /private words/);
   assert.deepEqual(asked, ['gpt-6.2-sol high', 'gpt-6.2-sol high']);
 });
+
+test('an answer that was asked for before a new sign-in is not kept', async t => {
+  const { dir, service } = await workspace(t), waiting: ((slugs: string) => void)[] = [];
+  const models = new AiModels(dir, service.database, () => new Promise(done => { waiting.push(slug => done(listed([slug]))); }));
+  const until = async (count: number) => { while (waiting.length < count) await new Promise(done => setTimeout(done, 1)); };
+  const before = models.current(); await until(1);
+  models.expire();
+  const after = models.current(); await until(2);
+  waiting[1]!('model-b'); waiting[0]!('model-a');
+  assert.deepEqual((await after)?.catalog?.map(model => model.slug), ['model-b']); await before;
+  assert.deepEqual((await models.current())?.catalog?.map(model => model.slug), ['model-b']);
+  assert.equal(waiting.length, 2);
+});
+
+test('a CV imported while the list of models loads is the one that is read', async t => {
+  const read: string[] = []; let answer!: () => void;
+  const { service, dir } = await workspace(t, { analyze: async ({ document }) => { read.push(document.filename); throw new Error('stop here'); } });
+  Object.assign(service, { models: new AiModels(dir, service.database, () => new Promise(done => { answer = () => done(account); })) });
+  const cv = await readFile(new URL('./fixtures/sample-cv.docx', import.meta.url));
+  await service.importCv(cv, 'old.docx');
+  const starting = service.startAnalysis();
+  while (!answer) await new Promise(done => setTimeout(done, 1));
+  const { id } = await service.importCv(cv, 'new.docx'); answer();
+  assert.equal((await starting).documentId, id); await service.waitForAnalysis();
+  assert.deepEqual(read, ['new.docx']);
+});

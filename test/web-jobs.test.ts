@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { Fact, SearchTrack } from '../src/domain.ts';
 import { defaultSettings, type Company, type DraftIssue, type JobSummary, type SearchRun } from '../src/jobs/types.ts';
-import { ago, clearForm, contactDetails, dayOf, dueJobs, dueState, eventText, findSources, groupState, hasApplied, hasOldChecks, hasTyped, jobAge, leftOut, nextDate, placeIssues, runNotes, runResult, scoutShares, searchJobs, searchLinks, searchSites, showForm, sourceRows, sourceState, textCheck, webUrl, type JobForms } from '../web/jobs.ts';
+import { ago, beforeKey, clearForm, contactDetails, dayOf, dueJobs, dueState, eventText, findSources, groupState, hasApplied, hasOldChecks, hasTyped, jobAge, keySites, leftOut, nextDate, placeIssues, runNotes, runResult, scoutShares, searchJobs, searchLinks, searchSites, showForm, sourceRows, sourceState, textCheck, webUrl, type JobForms } from '../web/jobs.ts';
+import { keySaved, keysSaved } from '../web/keys.ts';
 import { afterSave } from '../web/useJobs.ts';
 
 const now = new Date('2026-12-24T12:00:00Z');
@@ -187,6 +188,38 @@ test('keys are typed into hidden fields and are never filled in again', () => {
   const text = readFileSync(new URL('../web/components/JobSources.tsx', import.meta.url), 'utf8');
   assert.match(text, /type="password" autoComplete="off"/);
   assert.doesNotMatch(text, /snapshot\.(settings\.)?(adzunaApp|joobleKey)|localStorage|sessionStorage/);
+});
+
+test('the key links lead to the sites Karva asks', () => {
+  assert.deepEqual(keySites.map(({ site, url }) => [site, url]), [['adzuna', 'https://developer.adzuna.com'], ['jooble', 'https://de.jooble.org/api/about']]);
+  const jooble = keySites.find(item => item.site === 'jooble')!;
+  assert.ok(readFileSync(new URL('../src/jobs/sources.ts', import.meta.url), 'utf8').includes(`${new URL(jooble.url).origin}/api/`));
+  assert.match(jooble.help, /for Germany/);
+});
+
+test('an error of the old key is gone after the key was changed, until a new search says otherwise', () => {
+  const run = (startedAt: string): SearchRun => ({ id: 'r', status: 'completed', trigger: 'user', step: 'write', startedAt, finishedAt: '2026-12-24T11:30:00Z', found: 0, added: 0, matched: 0, drafted: 0, leads: 0, notes: [], sources: (['adzuna', 'jooble'] as const).map(source => ({ source, status: 'failed', fetched: 0, kept: 0, error: `${source} did not accept the key.` })) });
+  const state = (startedAt: string, site: string, joobleReady = true) => { const rows = sourceRows({ settings: defaultSettings, companies: [], adzunaReady: true, joobleReady, run: run(startedAt) }, now, { jooble: '2026-12-24T11:20:00Z' }); return sourceState(rows.find(row => row.id === site)!, now); };
+  // The search still ran when the key was saved, so its error is about the old one.
+  assert.deepEqual(state('2026-12-24T11:00:00Z', 'jooble'), { text: 'New key, used in the next search' });
+  assert.equal(state('2026-12-24T11:00:00Z', 'adzuna').problem, 'adzuna did not accept the key.');
+  assert.equal(state('2026-12-24T11:25:00Z', 'jooble').problem, 'jooble did not accept the key.');
+  assert.equal(state('2026-12-24T11:00:00Z', 'jooble', false).text, 'Needs a free key');
+  assert.deepEqual([beforeKey(undefined, 'jooble', { jooble: '2026-12-24T11:20:00Z' }), beforeKey(undefined, 'jooble', {}), beforeKey(run('2026-12-24T11:00:00Z'), 'jooble', { jooble: 'x' })], [true, false, false]);
+});
+
+test('the time of a key change outlives a reload, and nothing else is stored', () => {
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage'), stored = new Map<string, string>();
+  const use = (value: unknown) => Object.defineProperty(globalThis, 'localStorage', { value, configurable: true, writable: true });
+  try {
+    use({ getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); } });
+    keySaved('jooble', '2026-12-24T11:20:00Z');
+    assert.deepEqual([...stored], [['karva-keys-saved', '{"jooble":"2026-12-24T11:20:00Z"}']]);
+    stored.set('karva-keys-saved', '{"adzuna":"2026-12-24T11:40:00Z"}');
+    assert.equal(keysSaved().adzuna, '2026-12-24T11:40:00Z');
+    stored.set('karva-keys-saved', 'broken');
+    assert.deepEqual(keysSaved(), { jooble: '2026-12-24T11:20:00Z' });
+  } finally { if (before) Object.defineProperty(globalThis, 'localStorage', before); else Reflect.deleteProperty(globalThis, 'localStorage'); }
 });
 
 test('contact data comes only from accepted identity facts', () => {

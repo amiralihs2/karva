@@ -15,12 +15,18 @@ export type Company = {
   pausedUntil?: string;
   /** Which search tracks the last reading was for; after a change a feed is read again sooner. */
   checkedFor?: string;
+  /** The last reading failed for a reason that passes, like no answer, so the site is asked again sooner. */
+  retry?: boolean;
+  /** The last reading was not the whole list, so a job missing in it may still be open. */
+  partial?: boolean;
 };
 
 /** One posting exactly as a source returned it, reduced to plain text. */
 export type Posting = {
   source: string; sourceId: string; url: string; title: string; company: string; location: string; remote: boolean;
   description: string; postedAt?: string; companyId?: string;
+  /** The deadline as an ISO time, when the source names one; after it the job counts as closed. */
+  closesAt?: string;
 };
 export type SourceReport = { source: string; status: 'ok' | 'failed'; fetched: number; kept: number; error?: string };
 
@@ -58,7 +64,7 @@ export type Match = {
 export type JobEvent = { at: string; message: string };
 export type Job = {
   id: string; key: string; source: string; sourceId: string; url: string; title: string; company: string; location: string; remote: boolean;
-  description: string; postedAt?: string; foundAt: string; lastSeenAt: string; companyId?: string;
+  description: string; postedAt?: string; foundAt: string; lastSeenAt: string; companyId?: string; closesAt?: string;
   alsoOn: { source: string; url: string }[]; trackIds: string[];
   /** 0–100 from the keyword filter; decides which postings the matcher reads first. */
   relevance: number;

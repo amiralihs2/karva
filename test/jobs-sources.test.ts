@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { SearchTrack } from '../src/domain.ts';
-import { boardLink, createReader, fetchBoard, isoDate, parseBoardUrl, places } from '../src/jobs/boards.ts';
+import { boardLink, createReader, SourceError, fetchBoard, isoDate, parseBoardUrl, places } from '../src/jobs/boards.ts';
+import { openPages } from '../src/jobs/feeds/opened.ts';
 import { type Feed, FeedRefused, type FeedReader } from '../src/jobs/feeds/types.ts';
 import { collect, type CollectOptions, type Finished } from '../src/jobs/sources.ts';
 import { starterCompanies } from '../src/jobs/starter-companies.ts';
@@ -318,15 +319,23 @@ test('career sites are left alone until their time has come', async () => {
   const now = new Date('2026-12-24T12:00:00Z'), ago = (hours: number) => new Date(now.getTime() - hours * 3_600_000).toISOString(), list = ['new', 'fresh', 'due', 'failed', 'paused', 'over', 'off'].map((id) => feed(id));
   const first = await read([feed('new')], [site('new')], async () => [], { now }), checkedFor = first.companies[0]!.checkedFor!;
   assert.deepEqual([first.companies[0]!.checkedAt, checkedFor.length], [now.toISOString(), 16]);
-  const companies = [site('new'), site('fresh', { checkedAt: ago(11), checkedFor }), site('due', { checkedAt: ago(12), checkedFor }), site('failed', { checkedAt: ago(2), checkedFor, error: 'x' }), site('paused', { checkedAt: ago(20), checkedFor, error: 'x', pausedUntil: ago(-4) }), site('over', { checkedAt: ago(25), checkedFor, error: 'x', pausedUntil: ago(1) }), site('off', { enabled: false })];
+  const companies = [site('new'), site('fresh', { checkedAt: ago(11), checkedFor }), site('due', { checkedAt: ago(12), checkedFor }), site('failed', { checkedAt: ago(2), checkedFor, error: 'x', retry: true }), site('paused', { checkedAt: ago(20), checkedFor, error: 'x', pausedUntil: ago(-4) }), site('over', { checkedAt: ago(25), checkedFor, error: 'x', pausedUntil: ago(1) }), site('off', { enabled: false })];
   const { asked, unread, reports } = await read(list, companies, async () => [], { now });
   assert.deepEqual(asked, ['new', 'over', 'due', 'failed']);
   assert.deepEqual([...unread], ['c-fresh', 'c-paused']); assert.equal(reports.length, 1);
-  // Nothing due: no request, no report. New tracks make a site due again, but not at once.
+  // Only a problem that passes by itself is tried again sooner.
+  const failing = async (error: Error) => (await read([feed('new')], [site('new')], async () => { throw error; }, { now })).companies[0]!, later = (company: Company, hours: number) => read([feed('new')], [company], async () => [], { now: new Date(now.getTime() + hours * 3_600_000) });
+  for (const [error, soon] of [[new SourceError('The site could not be reached.'), true], [new SourceError('The site took too long to answer.'), true], [new SourceError('HTTP 503', 503), true], [new SourceError('Gone', 404), false], [new SourceError('The answer was too large to read.'), false], [new Error('secret'), false]] as const) {
+    const company = await failing(error);
+    assert.deepEqual([company.retry === true, (await later(company, 1)).asked.length, (await later(company, 12)).asked.length], [soon, Number(soon), 1], error.message);
+  }
+  assert.equal((await later(await failing(new SourceError('HTTP 503', 503)), 1)).companies[0]!.retry, undefined);
+  // Nothing due: no request, no report. New tracks do not make a site due earlier, but the user learns that it follows.
   assert.deepEqual((await read(list, companies.slice(1, 2), async () => [], { now })).reports, []);
   const changed = { now, tracks: [track({ title: 'Data Engineer' })] };
-  assert.deepEqual((await read(list, companies.slice(1, 2), async () => [], changed)).asked, ['fresh']);
-  assert.deepEqual((await read(list, [site('fresh', { checkedAt: ago(0.5), checkedFor })], async () => [], changed)).asked, []);
+  const waits = await read(list, companies.slice(1, 5), async () => [], changed);
+  assert.deepEqual([waits.asked, waits.later], [['due', 'failed'], 1]);
+  assert.equal((await read(list, companies.slice(1, 2), async () => [], { now })).later, 0);
 });
 
 test('a site that refuses is paused for a day', async () => {
@@ -336,10 +345,49 @@ test('a site that refuses is paused for a day', async () => {
   assert.deepEqual([after.companies[0]!.pausedUntil, after.companies[0]!.error, after.companies[0]!.openJobs], [undefined, undefined, 1]);
 });
 
+test('a refused job page keeps what was read and still gives the whole site a day of rest', async () => {
+  const now = new Date('2026-12-24T12:00:00Z'), list = ['a', 'b'].map((id) => feed(id, { kind: 'jobposting', server: 'bite' }));
+  const first = await read(list, list.map((entry) => site(entry.id)), async (_, context) => { context.refused?.(); return [job('1')]; }, { now });
+  assert.deepEqual([first.asked, first.postings.length, first.companies.map((company) => company.pausedUntil), first.companies[0]!.partial, first.reports[0]!.kept], [['a'], 1, ['2026-12-25T12:00:00.000Z', '2026-12-25T12:00:00.000Z'], true, 0]);
+  assert.deepEqual((await read(list, first.companies, async () => [], { now: new Date('2026-12-25T11:00:00Z') })).asked, []);
+  const after = await read(list, first.companies, async () => [job('1')], { now: new Date('2026-12-25T12:00:01Z') });
+  assert.deepEqual([after.asked, after.companies.map((company) => company.pausedUntil ?? company.partial)], [['a', 'b'], [undefined, undefined]]);
+});
+
 test('career sites get search words and a title check from the tracks', async () => {
   const seen: unknown[] = [];
   await read([feed('a')], [site('a')], async (_, context) => { seen.push(context.queries, context.wants('Werkstudent Data Analytics'), context.wants('Koch')); return []; }, { tracks: [track({ employmentTypes: ['Working student'] })] });
-  assert.deepEqual([(seen[0] as string[])[0], seen[1], seen[2]], ['Werkstudent', true, false]); assert.ok((seen[0] as string[]).includes('Data Analyst'));
+  assert.deepEqual([(seen[0] as string[]).slice(0, 2), Number(seen[1]) > 1, seen[2]], [['Werkstudent Data', 'Werkstudent'], true, 0]); assert.ok((seen[0] as string[]).includes('Data Analyst'));
+  // Sites that show only their newest hits get narrow words first, from every track in turn.
+  seen.length = 0;
+  await read([feed('a')], [site('a')], async (_, context) => { seen.push(...context.queries); return []; }, { tracks: [track({ employmentTypes: ['Working student', 'Internship'] }), track({ title: 'AI Engineer (LLM)', titleDe: '', keywords: ['LLM'], employmentTypes: ['Job', 'Internship'] })] });
+  assert.deepEqual(seen.slice(0, 6), ['Werkstudent Data', 'AI Engineer', 'Praktikum Data', 'Praktikum KI', 'Werkstudent', 'Praktikum']);
+});
+
+test('sites on one server share one line, and a refusal there counts for all of them', async () => {
+  let active = 0, peak = 0;
+  const list = ['a', 'b', 'c'].map((id) => feed(id, { kind: 'jobposting', server: 'bite' })), companies = list.map((entry) => site(entry.id));
+  const slow = (answer: FeedReader): FeedReader => async (...args) => { peak = Math.max(peak, ++active); await new Promise((resolve) => setTimeout(resolve, 5)); active--; return answer(...args); };
+  assert.equal((await read(list, companies, slow(async () => []))).asked.length, 3); assert.equal(peak, 1);
+  await read(list.map((entry) => ({ ...entry, server: undefined })), companies, slow(async () => [])); assert.equal(peak, 3);
+  const { asked, companies: after } = await read([...list, feed('own', { kind: 'jobposting' })], [...companies, site('own')], async (entry) => { if (entry.id === 'b') throw new FeedRefused('no'); return []; });
+  assert.deepEqual([asked.sort(), after.map((company) => !!company.pausedUntil)], [['a', 'b', 'own'], [false, true, true, false]]);
+});
+
+test('a reading with pages left to open is not the whole list', async () => {
+  const list = [feed('big', { kind: 'jobposting' }), feed('dates'), feed('hits', { kind: 'jobposting', partial: true }), feed('small', { kind: 'jobposting' })], finished: Finished = new Map();
+  const answer: FeedReader = async ({ id }, context) => { context.waiting?.(id === 'hits' || id === 'small' ? 0 : 141); return [job('1')]; };
+  const first = await read(list, list.map((entry) => site(entry.id, { partial: true })), answer, { finished });
+  assert.deepEqual([first.companies.map((company) => company.partial === true), first.waiting, [...first.unread]], [[true, false, true, false], [{ name: 'Werk big', pages: 141 }], ['c-big', 'c-hits']]);
+  const again = await read(list, list.map((entry) => site(entry.id)), answer, { finished });
+  assert.deepEqual([again.asked, again.waiting], [[], first.waiting]);
+});
+
+test('openPages says how many fitting pages it leaves for later', async () => {
+  const counts: number[] = [], pages = Array.from({ length: 6 }, (_, index) => ({ url: `https://a.example.org/${index}`, version: '', fit: index ? index : 0, open: async () => { if (index === 5) throw new SourceError('Gone', 404); return { posting: job(String(index)) }; } }));
+  const context = { signal: signal(), now: new Date(), read: async () => '', cache: { get: () => undefined, set: () => {} }, wants: () => 1, queries: [], waiting: (count: number) => { counts.push(count); } };
+  await openPages(feed('a'), context, pages, 2);
+  assert.equal(counts.at(-1), 3);
 });
 
 test('sites with one system are read one by one; what does not fit into the time stays first in line', async () => {

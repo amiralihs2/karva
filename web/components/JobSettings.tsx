@@ -2,10 +2,10 @@ import { useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import type { JobSettings as Settings, JobsSnapshot } from '../../src/jobs/types.ts';
 import { api } from '../api.ts';
-import { scoutShares } from '../jobs.ts';
+import { scoutShares, type KeySite } from '../jobs.ts';
 import { useEdit, type JobsController } from '../useJobs.ts';
 import { useUnsaved } from '../unsaved.ts';
-import { JobKeys, JobSources, type KeySite } from './JobSources.tsx';
+import { JobKeys, JobSources } from './JobSources.tsx';
 import { Notice } from './Primitives.tsx';
 
 const limits = [

@@ -30,7 +30,7 @@ Profile analysis is a bounded AI SDK structured-output step using the proven SIW
 A search needs an accepted profile and at least one approved search track. It runs these steps, one search at a time, and can be cancelled:
 
 1. **Collect** postings from Arbeitnow, Himalayas, Adzuna and Jooble (both with your own free keys), the public job feeds of the companies you follow (Greenhouse, Lever, Ashby, Personio, SmartRecruiters, Recruitee) and a fixed list of career sites and job platforms (see [Career sites](#career-sites)).
-2. **Filter** by track, place and age, without AI. The age limit counts for job sites; a company’s own page lists only open jobs, so those stay up to 300 days while the page shows them and move down with age. The same job from several sources is stored once. Your stage, notes and next step are never overwritten. A job that is posted again after you closed it appears as a new one.
+2. **Filter** by track, place and age, without AI. The age limit counts for job sites; a company’s own page lists only open jobs, so those stay up to 300 days while the page shows them and move down with age. The same job from several sources is stored once, and so is an advert that one site lists in German and in English. Your stage, notes and next step are never overwritten. A job that is posted again after you closed it appears as a new one.
 3. **Scout** for more companies and posts with ChatGPT web search, at most once per day (Berlin time), unless you switch it off in Settings. The search uses your search tracks, field of study, skills and languages. Results are suggestions to follow or dismiss.
 4. **Check** the most relevant postings of your active tracks against your accepted facts, up to the daily limit. Every requirement keeps its quote from the posting; the score is calculated by code.
 5. **Write** a CV version and a cover letter for the best new matches, up to the daily limit, or for any job on request. A second request, which can go to another model, checks the text against your facts.
@@ -47,10 +47,12 @@ Adzuna and Jooble are optional and need your own free keys. Get them at [develop
 
 Karva also reads the career sites of large employers, universities, research centres, health companies and a few job platforms. The list is fixed in `src/jobs/feeds/registry.ts`; you can pause or remove a site, but not add another host there. Rules for every site:
 
-- only addresses that its robots.txt allows, no redirects, and one request at a time with a pause of a second;
-- a site is read again only after 6 to 12 hours, also when you start a search yourself. After you change your search tracks or after a problem, one hour is enough;
+- only addresses that its robots.txt allows, no redirects, and one request at a time with a pause of a second. Sites on one shared server count as one;
+- a site is read again only after 6 to 12 hours, also when you start a search yourself or change your search tracks. Only after a problem that passes, like no answer, is one hour enough;
 - a site that refuses a request (HTTP 401, 403 or 429) is left alone for a day. Settings shows the pause;
-- a job page is opened once and remembered in `workspace.sqlite`, until nothing has asked for it for 90 days.
+- a job page is opened once and remembered in `workspace.sqlite`, until nothing has asked for it for 90 days. The best fitting pages are opened first; the search says when many still wait.
+
+Some sites show only their newest hits for a few search words, and large ones are read in parts. A job missing there stays open for 14 days after Karva last saw it, or until its deadline if that comes first.
 
 Reading takes at most six minutes for each search. Sites that did not fit in are read first in the next one, so the first search does not show everything yet. Sites whose terms or robots.txt forbid automatic reading, or where this is undecided, are not built in: Indeed, StepStone, XING, Bundesagentur für Arbeit, EURES, SAP, Siemens and others named in the registry.
 
@@ -69,7 +71,7 @@ Each part of Karva that asks ChatGPT can have its own model and thinking level. 
 - New and existing installations start with the recommended models. Karva looks for them by name in the list of your own account. A part you change keeps your choice; “Use recommended” removes all choices.
 - When a model is not in your account's list, the part uses your main model with automatic thinking. Settings shows this, and a search also says it when you had chosen the missing model yourself.
 - Thinking levels are Automatic (Karva sends no level), Low, Medium and High.
-- When ChatGPT refuses a model or level, Karva names the part and does not try again with other settings. The refused request uses nothing of the daily limits.
+- When ChatGPT refuses a model or level, Karva names the part and does not try again with other settings. The refused request uses nothing of the daily limits. When documents are refused, Karva tries one more job, because the posting itself can be the reason; a refused job is tried again when you ask for it, after a restart or when you change the model.
 - Settings warns you when the writer and the checker use the same model.
 - Every job check stores the model that made it, and every document version stores the models that wrote and checked it.
 - The list of models is read at most once a day for searches, and again when you open Settings (at most every ten minutes) or after ChatGPT refused a model. The list and your choices are stored in `workspace.sqlite`, not with the credentials.

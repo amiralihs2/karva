@@ -119,7 +119,8 @@ function readPart(raw: string): Part {
   const country = has(foreignCountry, text) || /^[A-Z]{2}$/.test(code) && foreignCodes.has(code);
   return {
     cities, states, germany: germany.test(text) || code === 'DE' || code === 'D', country, foreign: country || has(foreignCity, text), open: open.test(text),
-    rest, town: cities.length || /^[A-Z]{2}$/.test(code) && states.length ? '' : rest.replace(statePattern, ' ').replace(/\s+/g, ' ').trim(),
+    // A postcode alone names no town that a track could ask for.
+    rest, town: cities.length || /^[\d ]+$/.test(rest) || /^[A-Z]{2}$/.test(code) && states.length ? '' : rest.replace(statePattern, ' ').replace(/\s+/g, ' ').trim(),
   };
 }
 /** `towns` are named places that are not in the list above. */
@@ -163,6 +164,9 @@ export function wantedTown(location: string): string | undefined {
   return towns.size && !states.size ? location.split(',')[0]!.trim() : undefined;
 }
 
+/** Only a town of the lists above, in Germany or abroad: an ending like "- Kiel" in a title is then a place and not a subject. */
+export const knownTown = (text: string) => { const name = fold(text); return !!name && (cityNames.has(name) || !name.replace(foreignCity, '').trim()); };
+
 // Towns next to the large cities, mostly on their S-Bahn. Names that other regions share (Brühl, Stein, Sulzbach) are left out.
 const neighbours = ([
   ['muenchen', 'parsdorf, vaterstetten, gilching, aschheim, garching, ismaning, unterfoehring, ottobrunn, neubiberg, taufkirchen, unterhaching, oberhaching, haar, feldkirchen, poing, gruenwald, pullach, planegg, martinsried, graefelfing, krailling, gauting, starnberg, wessling, oberpfaffenhofen, germering, puchheim, olching, fuerstenfeldbruck, dachau, karlsfeld, oberschleissheim, unterschleissheim, eching, neufahrn, hallbergmoos, freising'],
@@ -192,7 +196,8 @@ function placePenalty(track: SearchTrack, place: Place, posting: Posting) {
     else if (/\b(?:remote|home ?office)\b/.test(text)) { if (remote) return 0; }
     else if (text && ` ${fold(posting.location)} `.includes(` ${text} `)) return 0;
   }
-  return remote ? 5 : possible ? 10 : undefined;
+  // Companies that write only "Germany" are few. A job platform does it for every job, and most of them are elsewhere.
+  return remote ? 5 : possible ? unnamed && !place.states.size && !posting.companyId ? 25 : 10 : undefined;
 }
 
 // ---- Kind of job -------------------------------------------------------------------------------------------------
@@ -251,20 +256,24 @@ function trackTerms(track: SearchTrack) {
   return terms;
 }
 
-/**
- * Cheap look at a title, or an address that contains it, before a job page is opened. It only sorts out what cannot fit:
- * another kind of job, or a title that names a subject without any word of the tracks.
- */
-export function titleWanted(title: string, tracks: SearchTrack[]) {
-  const kinds = jobKinds(title.replace(/[-_/]+/g, ' '), () => ''), active = tracks.filter(track => track.enabled);
-  if (!kinds) return false;
-  const words = tokens(title).filter(word => !filler.has(word) && !/^\d+$/.test(word));
-  return active.some(track => (kinds.has('Job') || track.employmentTypes.some(type => kinds.has(type))) && (!words.length || trackTerms(track).some(term => term.words.some(word => words.includes(word)))));
-}
 
 /** All words of the term close together, in any order ("Analyse von Daten" for "data analysis"). */
 const near = (text: string[], positions: Map<string, number[]>, { words }: Term) =>
   (positions.get(words[0]) ?? []).some(at => words.every(word => text.slice(Math.max(0, at - words.length - 1), at + words.length + 2).includes(word)));
+
+/** 0–65: how clearly a title names the subject of a track. */
+function titlePoints(terms: Term[], title: string[]) {
+  const positions = new Map(title.map(word => [word, [title.indexOf(word)]]));
+  return Math.max(0, ...terms.map(term => {
+    if (term.related) return title.includes('ai') ? 40 : 0;
+    if (term.words.length > 1 || term.specific.length) {
+      if (term.words.every(word => title.includes(word))) return (term.words.length > 1 ? near(title, positions, term) ? 60 : 50 : 50) + (term.name ? 5 : 0);
+      if (term.specific.length && term.specific.every(word => title.includes(word))) return 45;
+    }
+    // A track named "Research" has no better word, but "data" alone is everywhere.
+    return term.name && term.words.length === 1 && term.words[0] !== 'data' && title.includes(term.words[0]!) ? 40 : 0;
+  }));
+}
 
 const executive = /\b(?:head of|head|director|direktor|vp|vice president|chief|c[tdief]o|geschaeftsfuehrer|bereichsleit\w*|abteilungsleit\w*|hauptabteilungsleit\w*)\b/;
 const senior = /\b(?:senior|sr|principal|staff|lead(?! gen)|teamlead|team lead|leiter|teamleit\w*|leitung|expert|experte)\b/;
@@ -274,6 +283,22 @@ const early = /\b(?:junior|jr|entry level|trainee|graduate|absolvent\w*|berufsei
 const years = /\b(?:([5-9]|1\d)\+? (?:years|jahren?)|(?:five|fuenf|seven|sieben|ten|zehn) (?:years|jahren?)) (?:(?:of|an|professional|relevant|relevante|einschlaegige|mehrjaehrige) ){0,6}(?:\w+ )?(?:experience|\w*erfahrung)\b/;
 const otherWork = ['sale', 'vertrieb', 'account', 'recruiter', 'recruiting', 'hr', 'legal', 'jurist', 'buchhalter', 'accountant', 'nurse', 'pflege', 'marketing', 'techniker', 'mechatroniker', 'elektroniker', 'fahrer', 'verkaeufer', 'steuer', 'tax'];
 const german = /\b(?:und|der|die|das|wir|mit|fuer|deine?|ihre?|sie|bei|auf)\b/g, english = /\b(?:and|the|we|with|for|your|you|our|are|to|of)\b/g;
+
+/**
+ * Cheap look at a title, or an address that contains it, before a job page is opened. 0 sorts out only what cannot fit: another kind of job,
+ * or a title that names a subject without any word of the tracks. A higher number fits better, so its page is opened first.
+ */
+export function titleFit(title: string, tracks: SearchTrack[]) {
+  const kinds = jobKinds(title.replace(/[-_/]+/g, ' '), () => '');
+  if (!kinds) return 0;
+  const all = tokens(title), words = all.filter(word => !filler.has(word) && !/^\d+$/.test(word)), name = fold(plainGender(title)), regular = kinds.has('Job');
+  return Math.max(0, ...tracks.filter(track => track.enabled && (regular || track.employmentTypes.some(type => kinds.has(type)))).map(track => {
+    const terms = trackTerms(track);
+    if (words.length && !terms.some(term => term.words.some(word => words.includes(word)))) return 0;
+    const doubt = !regular ? 0 : executive.test(name) || !track.employmentTypes.includes('Job') ? 100 : senior.test(name) ? 30 : 0;
+    return Math.max(1, titlePoints(terms, all) + (regular ? 0 : 5) - doubt);
+  }));
+}
 
 /** Company feeds list only open jobs, so there an older date matters less; above this age it is an advert that never ends. */
 export const boardAgeDays = 300;
@@ -304,7 +329,7 @@ export function relevance(posting: Posting, tracks: SearchTrack[], { maxAgeDays,
   const starter = !regular || early.test(name), isSenior = !starter && senior.test(name), isManager = !starter && manager.test(name) && !ownWork.test(name);
   if (starter) shared += 5;
   if (regular && years.test(text())) shared -= 10;
-  const title = tokens(posting.title), titlePositions = new Map(title.map(word => [word, [title.indexOf(word)]]));
+  const title = tokens(posting.title);
   let body: string[] | undefined;
   const positions = new Map<string, number[]>();
   let best = 0;
@@ -314,15 +339,7 @@ export function relevance(posting: Posting, tracks: SearchTrack[], { maxAgeDays,
     const penalty = placePenalty(track, place, posting);
     if (penalty === undefined) continue;
     const terms = trackTerms(track);
-    const titleScore = Math.max(0, ...terms.map(term => {
-      if (term.related) return title.includes('ai') ? 40 : 0;
-      if (term.words.length > 1 || term.specific.length) {
-        if (term.words.every(word => title.includes(word))) return (term.words.length > 1 ? near(title, titlePositions, term) ? 60 : 50 : 50) + (term.name ? 5 : 0);
-        if (term.specific.length && term.specific.every(word => title.includes(word))) return 45;
-      }
-      // A track named "Research" has no better word, but "data" alone is everywhere.
-      return term.name && term.words.length === 1 && term.words[0] !== 'data' && title.includes(term.words[0]!) ? 40 : 0;
-    }));
+    const titleScore = titlePoints(terms, title);
     if (!body) { body = tokens(posting.description.slice(0, 12_000)); for (const [index, word] of body.entries()) { const list = positions.get(word); if (list) list.push(index); else positions.set(word, [index]); } }
     // Ordinary words that are also tool names prove nothing inside running text.
     const hits = terms.filter(term => !term.related && (term.words.length > 1 || term.specific.length) && !/^(?:go|c)$/.test(term.words.join(' ')) && near(body!, positions, term)).length;
@@ -361,4 +378,40 @@ export function jobKey({ title, company, location, source = '', sourceId = '' }:
   const name = fold(plainGender(title)).split(' ').filter(word => word !== 'and' && word !== 'und').join(' ');
   // Some job sites write "isaraerospace" for "Isar Aerospace". Without a company only the posting itself can be the same job.
   return [companyKey(company).replaceAll(' ', '') || `${source}:${sourceId}`, name, where].join('|');
+}
+
+/** "German" or "English" when a text is clearly one of them. */
+function textLanguage(text: string) {
+  const plain = fold(text.slice(0, 12_000)), de = plain.match(german)?.length ?? 0, en = plain.match(english)?.length ?? 0;
+  return de > 2 && de > en * 2 ? 'German' : en > 2 && en > de * 2 ? 'English' : undefined;
+}
+const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu));
+/** Share of the shorter text's words that the other one has too. */
+const overlap = (left: Set<string>, right: Set<string>) => [...left].filter(word => right.has(word)).length / Math.max(1, Math.min(left.size, right.size));
+/** Two postings with the same key are one job when their texts use mostly the same words. */
+export const sameText = (left: string, right: string) => overlap(wordsOf(left), wordsOf(right)) >= 0.5;
+
+/**
+ * Some sites list the German and the English version of one advert as two postings. Returns the ones to leave out, so that each opening stays once.
+ * Every German text gets at most one English partner: with two German texts and one English text, two openings stay. In doubt both stay.
+ */
+export function languageTwins<T extends { posting: Posting; key: string }>(items: T[], keep: (item: T) => number): Set<T> {
+  const groups = new Map<string, T[]>(), out = new Set<T>();
+  for (const item of items) { const id = `${item.posting.source}|${item.key}`, group = groups.get(id); if (group) group.push(item); else groups.set(id, [item]); }
+  for (const group of groups.values()) {
+    if (group.length < 2 || group.length > 40) continue;
+    const texts = group.map(item => ({ item, language: textLanguage(item.posting.description), words: wordsOf(item.posting.description) }));
+    // Repeats in one language belong together first.
+    const openings = (language: string) => texts.filter(text => text.language === language).reduce<(typeof texts)[]>((all, text) => { const same = all.find(([first]) => overlap(first!.words, text.words) >= 0.5); if (same) same.push(text); else all.push([text]); return all; }, []);
+    const pairs = openings('German').flatMap(left => openings('English').map(right => ({ left, right, score: overlap(left[0]!.words, right[0]!.words) })));
+    const taken = new Set<string>(), id = (texts: { item: T }[]) => texts[0]!.item.posting.sourceId;
+    // Translations still share names, numbers and tools; real pairs had at least 9 % of their words in common.
+    for (const { left, right } of pairs.filter(pair => pair.score >= 0.08).sort((a, b) => b.score - a.score)) {
+      if (taken.has(id(left)) || taken.has(id(right))) continue;
+      taken.add(id(left)).add(id(right));
+      const best = (texts: { item: T }[]) => Math.max(...texts.map(text => keep(text.item)));
+      for (const text of best(left) >= best(right) ? right : left) out.add(text.item);
+    }
+  }
+  return out;
 }

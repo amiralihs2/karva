@@ -11,7 +11,7 @@ import { fetchBoard, parseBoardUrl } from './boards.ts';
 import { checkDraft } from './claims.ts';
 import { applyCvEdits, cvParagraphs, letterDocx } from './docx.ts';
 import { feeds as knownFeeds } from './feeds/registry.ts';
-import { jobKey, relevance } from './filter.ts';
+import { jobKey, languageTwins, relevance, sameText } from './filter.ts';
 import { matchJobs, profileKey } from './match.ts';
 import { builtinPrompts } from './prompts.ts';
 import { runScout } from './scout.ts';
@@ -28,6 +28,8 @@ import { writeDraft } from './writer.ts';
 const minute = 60_000, hour = 60 * minute;
 /** With at most eight requests each time, this stays below the 100 free requests a day. */
 const joobleHours = 3;
+/** Fewer waiting job pages are not worth a note. */
+const manyPages = 20;
 const webAddress = /^https?:\/\/[^\s]+$/i;
 const stageNames: Record<Stage, string> = { new: 'New', saved: 'Saved', preparing: 'Preparing', applied: 'Applied', interview: 'Interview', offer: 'Offer', rejected: 'Rejected', withdrawn: 'Withdrawn', dismissed: 'Dismissed' };
 const berlinDay = (date: Date) => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Europe/Berlin' }).format(date);
@@ -118,8 +120,9 @@ export class JobService {
   private readonly closing = new AbortController();
   private timers: NodeJS.Timeout[] = [];
   private startedAt?: number;
-  /** Jobs whose documents failed in an automatic search; tried again only on request or after a restart. */
+  /** Jobs whose documents failed in an automatic search; tried again only on request, after a restart or with other AI models. */
   private readonly unwritable = new Set<string>();
+  private writers = '';
   /** Scheduled searches in a row that reached no source, for example right after the computer woke up. */
   private offline = 0;
   /** Sign-ins completed before ChatGPT last stopped a search; a later one makes that message outdated. */
@@ -164,6 +167,9 @@ export class JobService {
   private async connect(): Promise<Ai | undefined> {
     const { models, store } = this.workspace, setup = await models.current();
     if (!setup) return undefined;
+    // Perhaps only the old model could not write them.
+    const writers = JSON.stringify((['write', 'check'] as const).map(name => { const { model, thinking } = resolvePart(name, setup); return [model, thinking]; }));
+    if (writers !== this.writers) { this.writers = writers; this.unwritable.clear(); }
     const notes = setup.catalog ? [] : ['Karva could not read the list of ChatGPT models, so it used your main model for everything.'];
     const parts = aiParts.map(name => {
       const used = resolvePart(name, setup), ask = (this.options.ask ?? ((model, thinking) => createAsk(model, store, thinking)))(used.model, used.thinking);
@@ -310,7 +316,7 @@ export class JobService {
     if (!stopped) { step('write'); await this.writeBest(part); }
   }
 
-  private async collect(run: SearchRun, { tracks }: Scope, settings: JobSettings, signal: AbortSignal): Promise<Collected> {
+  private async collect(run: SearchRun, { tracks }: Scope, settings: JobSettings, signal: AbortSignal): Promise<Collected & { jooble?: string }> {
     const companies = this.store.companies.all().filter(company => company.enabled), jooble = this.joobleKey(), asked = Date.parse(this.store.joobleAt() ?? '');
     const waits = Math.abs(this.now().getTime() - asked) < joobleHours * hour;
     const result = await bounded(signal, 9 * minute, limited => collect({
@@ -331,18 +337,21 @@ export class JobService {
       throw new AppError(502, 'No job source answered. Check your internet connection and try again.');
     }
     if (result.left) run.notes.push(`${result.left} career ${result.left === 1 ? 'site was' : 'sites were'} not read yet, because Karva reads them slowly. It continues with ${result.left === 1 ? 'it' : 'them'} in the next search.`);
-    return result;
+    if (result.later) run.notes.push(`${result.later} career ${result.later === 1 ? 'site was' : 'sites were'} last read for your earlier search tracks. Karva reads ${result.later === 1 ? 'it' : 'them'} for the new ones when ${result.later === 1 ? 'its' : 'their'} waiting time of 6 to 12 hours is over.`);
+    const { waiting } = result, more = waiting.length - 3;
+    if (waiting.reduce((sum, site) => sum + site.pages, 0) >= manyPages) run.notes.push(`Karva opens job pages slowly, the best fitting ones first. More pages follow in later searches: ${waiting.slice(0, 3).map(site => `${site.pages} of ${site.name}`).join(', ')}${more > 0 ? ` and some of ${more} more ${more === 1 ? 'site' : 'sites'}` : ''}.`);
+    return { ...result, jooble };
   }
   /** The user may have paused or removed a company meanwhile; only the result of the check is taken over. */
   private saveChecks(companies: Company[]) {
-    for (const { id, checkedAt, checkedFor, openJobs, error, pausedUntil } of companies) {
+    for (const { id, checkedAt, checkedFor, openJobs, error, pausedUntil, retry, partial } of companies) {
       const company = this.store.companies.get(id);
-      if (company) this.store.companies.save({ ...company, checkedAt, checkedFor, openJobs, error, pausedUntil });
+      if (company) this.store.companies.save({ ...company, checkedAt, checkedFor, openJobs, error, pausedUntil, retry, partial });
     }
   }
 
   /** Stores new relevant postings; a posting already known keeps everything the user did with it. */
-  private async keep(run: SearchRun, { postings, companies, unread }: Collected, { tracks }: Scope, settings: JobSettings, signal: AbortSignal) {
+  private async keep(run: SearchRun, { postings, companies, unread, jooble }: Collected & { jooble?: string }, { tracks }: Scope, settings: JobSettings, signal: AbortSignal) {
     const now = this.now(), at = now.toISOString(), maxAgeDays = settings.maxAgeDays;
     let count = 0, old = 0;
     // Thousands of postings take a while; the interface must stay responsive.
@@ -362,13 +371,18 @@ export class JobService {
     }
     // A feed reports as its group, while its postings carry the name of the site.
     const groups = new Map<string, string>((this.options.feeds?.list ?? knownFeeds).map(feed => [feed.name, feedReports[feed.group]]));
+    const listed = ({ source, sourceId }: Posting) => this.store.findJob({ key: '', source, sourceId })?.sourceId === sourceId;
+    const twins = languageTwins(checked, ({ posting, fit }) => listed(posting) ? 1000 : fit?.score ?? -1);
     const online = new Set(checked.map(({ posting }) => `${posting.source}|${posting.sourceId}`));
     this.store.transaction(() => {
       // Together with the jobs: a site that counts as read without them would hide its jobs until the next reading.
       this.saveChecks(companies);
-      if (run.sources.some(report => report.source === 'jooble' && report.status === 'ok')) this.store.saveJoobleAt(at);
+      // A key saved during the search has not been used yet.
+      if (jooble === this.joobleKey() && run.sources.some(report => report.source === 'jooble' && report.status === 'ok')) this.store.saveJoobleAt(at);
       for (const [id, fit] of sorted) { const job = this.store.job(id); if (job?.stage === 'new') this.store.saveJob({ ...job, trackIds: fit?.trackIds ?? [], relevance: fit?.score ?? 0 }); }
-      for (const { posting, key, fit } of checked) {
+      for (const item of checked) {
+        const { posting, key, fit } = item;
+        if (twins.has(item) && !listed(posting)) continue;
         const known = this.store.findJob({ key, source: posting.source, sourceId: posting.sourceId });
         if (fit) { const report = run.sources.find(item => item.source === (groups.get(posting.source) ?? posting.source)); if (report) report.kept++; }
         const gone = !!known && !online.has(`${known.source}|${known.sourceId}`) && !(known.companyId && unread.has(known.companyId));
@@ -376,7 +390,7 @@ export class JobService {
         if (!fit) continue;
         if (skipInvalid(() => this.store.saveJob({
           id: randomUUID(), key, source: posting.source, sourceId: posting.sourceId, url: posting.url, title: posting.title, company: posting.company, location: posting.location, remote: posting.remote,
-          description: posting.description, postedAt: posting.postedAt, companyId: posting.companyId, foundAt: at, lastSeenAt: at, alsoOn: [], trackIds: fit.trackIds, relevance: fit.score,
+          description: posting.description, postedAt: posting.postedAt, closesAt: posting.closesAt, companyId: posting.companyId, foundAt: at, lastSeenAt: at, alsoOn: [], trackIds: fit.trackIds, relevance: fit.score,
           stage: 'new', notes: '', nextAction: '', history: [{ at, message: posting.companyId ? 'Found on the company’s career page.' : `Found on ${posting.source.replace(/^\p{Ll}/u, letter => letter.toUpperCase())}.` }],
         }))) run.added++;
       }
@@ -394,7 +408,7 @@ export class JobService {
     const untouched = !job.ownText && !job.match && job.stage === 'new' && !this.store.drafts(job.id).length;
     // The same job under a new number: an untouched one moves there, any other keeps its text and gains the new address.
     if (posting.sourceId !== job.sourceId && !(gone && untouched)) return also();
-    return { ...seen, sourceId: posting.sourceId, url: posting.url, ...(untouched ? { description: posting.description, postedAt: posting.postedAt ?? job.postedAt } : {}) };
+    return { ...seen, sourceId: posting.sourceId, url: posting.url, closesAt: posting.closesAt, ...(untouched ? { description: posting.description, postedAt: posting.postedAt ?? job.postedAt } : {}) };
   }
   private addLeads(leads: Lead[]) {
     const known = new Set(this.store.leads.all().map(lead => lead.url));
@@ -423,11 +437,15 @@ export class JobService {
 
   /** New jobs of a paused or removed track wait; jobs the user keeps or pasted always count. */
   private wanted(job: Job, scope: Scope) { return job.stage === 'saved' || job.stage === 'preparing' || (job.stage === 'new' && (addedByHand(job) || job.trackIds.some(id => scope.tracks.some(track => track.id === id)))); }
-  /** A company's own page lists only open jobs, so there the last reading decides. Anything else not shown for a week is probably filled. */
+  /**
+   * A company's own page lists only open jobs, so there the last reading decides. Some sites show only their newest hits, so a job may be missing there
+   * for two weeks. Anything else not shown for a week is probably filled. A stated deadline ends all of it.
+   */
   private online(job: Job) {
+    if (job.closesAt && Date.parse(job.closesAt) < this.now().getTime()) return false;
     const company = job.companyId ? this.store.companies.get(job.companyId) : undefined;
-    if (company?.enabled && this.store.settings().sources.companies && company.checkedAt && !company.error) return job.lastSeenAt >= company.checkedAt;
-    return job.lastSeenAt >= new Date(this.now().getTime() - 7 * 24 * hour).toISOString();
+    if (company?.enabled && this.store.settings().sources.companies && company.checkedAt && !company.error && !company.partial) return job.lastSeenAt >= company.checkedAt;
+    return job.lastSeenAt >= new Date(this.now().getTime() - (company?.partial ? 14 : 7) * 24 * hour).toISOString();
   }
   /** The next search checks this job, for the first time or again because the profile changed. */
   private due(job: Job, scope: Scope) { return job.match?.profileKey !== scope.key && this.wanted(job, scope) && (job.stage !== 'new' || this.online(job)); }
@@ -467,6 +485,7 @@ export class JobService {
   }
 
   private async writeBest({ run, ai, settings, signal, attempt, stopped, note, scope: current }: AiWork) {
+    let refused = 0;
     while (settings.draftsPerDay && this.left('drafts') > 0 && !stopped()) {
       signal.throwIfAborted();
       const scope = current(), drafts = this.store.currentDrafts();
@@ -480,8 +499,13 @@ export class JobService {
         const result = await attempt(() => this.write(ai, job, {}, signal));
         if ('value' in result) { if (result.value.uncheckedReason) note(result.value.uncheckedReason); run.drafted++; this.store.saveRun(run); this.change(job.id, () => ({}), 'Karva wrote a CV and cover letter for you to check.'); }
         else if (stopped()) this.spend('drafts', -1);
-        else if (result.error instanceof Refusal) { this.spend('drafts', -1); return; }
-        else { this.unwritable.add(job.id); this.change(job.id, () => ({}), `The documents could not be written. ${aiProblem(result.error)}`); }
+        else if (result.error instanceof Refusal) {
+          // Only this posting may be the reason, so another job is tried before the model is to blame.
+          this.spend('drafts', -1); this.unwritable.add(job.id);
+          this.change(job.id, () => ({}), `The documents could not be written. ${aiProblem(result.error)}`);
+          note(`ChatGPT refused to write the documents for “${job.title}” at ${job.company || job.source}.`);
+          if (++refused > 1) return;
+        } else { this.unwritable.add(job.id); this.change(job.id, () => ({}), `The documents could not be written. ${aiProblem(result.error)}`); }
       } finally { this.working.delete(job.id); }
     }
   }
@@ -823,6 +847,5 @@ function anotherOpening(job: Job, posting: Posting, gone: boolean) {
   // Only a posting from after the user's decision is news; a second address of the closed job is not.
   if (gone) return ['dismissed', 'rejected', 'withdrawn'].includes(job.stage) && ![job, ...job.alsoOn].some(known => known.url === posting.url)
     && Date.parse(posting.postedAt ?? '') > Date.parse(moves(job).at(-1)?.at ?? job.postedAt ?? job.foundAt);
-  const [left, right] = [job, posting].map(item => new Set(item.description.toLowerCase().match(/[\p{L}\p{N}]+/gu)));
-  return [...left].filter(word => right.has(word)).length < 0.5 * Math.min(left.size, right.size);
+  return !sameText(job.description, posting.description);
 }

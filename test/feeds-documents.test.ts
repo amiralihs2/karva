@@ -4,6 +4,7 @@ import { SourceError } from '../src/jobs/boards.ts';
 import { anyDate } from '../src/jobs/feeds/dates.ts';
 import { dvinci, successfactors, syndication, teamtailor } from '../src/jobs/feeds/documents.ts';
 import { createFeedReader } from '../src/jobs/feeds/reader.ts';
+import { feedById, feedReaders } from '../src/jobs/feeds/registry.ts';
 import { type Feed, type FeedContext, FeedRefused } from '../src/jobs/feeds/types.ts';
 import type { Posting } from '../src/jobs/types.ts';
 
@@ -70,6 +71,19 @@ test('a refusal stops every further request to that host only', async () => {
   }
 });
 
+test('hosts on one server share the queue, the pause and a refusal', async () => {
+  const asked: { url: string; at: number }[] = [];
+  const read = createFeedReader({ signal: new AbortController().signal, pause: 60, fetch: (async (input: string) => { asked.push({ url: input, at: performance.now() }); return new Response(rss(''), { status: input.includes('b.example') ? 429 : 200 }); }) as typeof fetch });
+  const results = await Promise.allSettled([read('https://a.example/1', { server: 'eins' }), read('https://b.example/1', { server: 'eins' }), read('https://c.example/1', { server: 'eins' }), read('https://d.example/1')]);
+  assert.deepEqual(results.map((result) => result.status), ['fulfilled', 'rejected', 'rejected', 'fulfilled']);
+  const [first, second] = ['a', 'b'].map((name) => asked.find(({ url }) => url.includes(`${name}.example`))!.at);
+  assert.ok(second! - first! >= 55); assert.ok(!asked.some(({ url }) => url.includes('c.example')));
+  // The registry's readers name the server by themselves.
+  const servers: (string | undefined)[] = [], { context } = site({}, { read: async (_, options) => { servers.push(options?.server); return '<urlset></urlset>'; } });
+  await feedReaders.jobposting(feedById('uni-jena')!, context); await feedReaders.jobposting(feedById('lidl')!, context);
+  assert.deepEqual(servers, ['bite', undefined]);
+});
+
 test('the reader stops at the size limit, reads Latin-1, and refuses unsafe addresses', async () => {
   let sent = 0;
   const endless = () => new Response(new ReadableStream({ pull(controller) { sent += 1000; controller.enqueue(new Uint8Array(1000)); } }));
@@ -126,7 +140,7 @@ test('SuccessFactors: employer, place and text come from the feed, the date from
   assert.equal(opened.length, 4, 'opened pages are not opened again');
 });
 
-test('SuccessFactors: few pages per reading, none elsewhere, and a refusal ends the reading', async () => {
+test('SuccessFactors: few pages per reading, none elsewhere, and a refused page keeps the feed', async () => {
   const items = Array.from({ length: 30 }, (_, index) => sfItem(String(1000 + index), 'Data Analyst', 'Köln'));
   const many = site({ [sfUrl]: rss(items.join('')), ...Object.fromEntries(items.map((_, index) => [`https://jobs.beispiel.example/job/x/${1000 + index}/`, sfPage('Thu Nov 26 00:00:00 UTC 2026')])) });
   const found = await successfactors(feed('successfactors', sfUrl, { options: { country: 'Germany' } }), many.context);
@@ -143,9 +157,23 @@ test('SuccessFactors: few pages per reading, none elsewhere, and a refusal ends 
   assert.deepEqual(other.opened, [sfUrl]);
 
   const refusing = site({ [sfUrl]: rss(items.join('')), 'https://jobs.beispiel.example/job/x/1029/': new FeedRefused('no') });
-  await assert.rejects(successfactors(feed('successfactors', sfUrl), refusing.context), FeedRefused);
+  assert.equal((await successfactors(feed('successfactors', sfUrl), refusing.context)).length, 30, 'the feed counts although one page is closed');
   assert.equal(refusing.opened.length, 2);
+  await successfactors(feed('successfactors', sfUrl), refusing.context);
+  assert.equal(refusing.opened.length, 3, 'the job pages rest for a day');
+  const next = { ...refusing.context, now: new Date('2026-12-25T13:00:00Z') };
+  await successfactors(feed('successfactors', sfUrl), next);
+  assert.equal(refusing.opened[4], 'https://jobs.beispiel.example/job/x/1028/', 'the refused page does not block the others');
+  const none = site({ [sfUrl]: rss(items.join('')) });
+  await successfactors(feed('successfactors', sfUrl, { options: { dates: 'none' } }), none.context);
+  assert.deepEqual(none.opened, [sfUrl]);
+  await assert.rejects(successfactors(feed('successfactors', sfUrl), site({ [sfUrl]: new FeedRefused('no') }).context), FeedRefused);
   await assert.rejects(successfactors(feed('successfactors', sfUrl), site({ [sfUrl]: '<html>Wartung</html>' }).context), /cannot read/);
+});
+
+test('SuccessFactors: the account name of a site is not shown as the employer', async () => {
+  const items = sfItem('1', 'Fahrer', 'München, DE', '<g:employer>mantruckbu</g:employer>') + sfItem('2', 'Koch', 'München, DE', '<g:employer>RWE</g:employer>');
+  assert.deepEqual((await successfactors({ ...feedById('man')!, url: sfUrl }, site({ [sfUrl]: rss(items) }).context)).map((entry) => entry.company), ['RWE', 'MAN Truck & Bus']);
 });
 
 test('SuccessFactors sites are read one after another', async () => {
@@ -201,10 +229,11 @@ test('RSS and Atom: short texts are completed from the job page of an allowed si
   const page = jsonLd({ hiringOrganization: { name: 'Max-Planck-Institut für Beispiele' }, jobLocation: { address: { addressLocality: 'Potsdam', addressCountry: 'DE' } }, validThrough: '2027-01-19' });
   const { context, opened } = site({ [mpg]: rss(items(url) + items('https://fremd.example/123/data')), [url]: page });
   const found = await syndication(feed('syndication', mpg, { group: 'research' }), context);
-  assert.deepEqual(found[0], { source: 'beispiel', sourceId: url, url, title: 'Data Scientist', company: 'Max-Planck-Institut für Beispiele', location: 'Potsdam, Germany', remote: false, description: 'Der ganze Text mit Python', postedAt: '2026-12-21T14:00:00.000Z' });
+  assert.deepEqual(found[0], { source: 'beispiel', sourceId: url, url, title: 'Data Scientist', company: 'Max-Planck-Institut für Beispiele', location: 'Potsdam, Germany', remote: false, description: 'Der ganze Text mit Python', postedAt: '2026-12-21T14:00:00.000Z', closesAt: '2027-01-20T00:00:00.000Z' });
   assert.deepEqual([found[1]!.company, found[1]!.location, found[1]!.description], ['Beispiel AG', '', 'Kurz']);
   await syndication(feed('syndication', mpg), context);
   assert.deepEqual(opened, [mpg, url, mpg]);
+  assert.equal((await syndication(feed('syndication', mpg), { ...context, now: new Date('2027-01-21T12:00:00Z') })).length, 1, 'gone after the deadline');
 
   const tub = 'https://www.jobs.tu-berlin.de/stellenausschreibungen.atom';
   const entry = (id: number, updated: string) => `<entry><id>tag:tu:Vacancy/${id}</id><published>2026-12-0${id}T10:00:00+01:00</published><updated>${updated}</updated><link rel="self" href="https://x.example/"/><link rel="alternate" type="text/html" href="https://www.jobs.tu-berlin.de/stellenausschreibungen/${id}"/><title>Studentische Beschäftigung
@@ -215,7 +244,8 @@ test('RSS and Atom: short texts are completed from the job page of an allowed si
     ['tag:tu:Vacancy/2', 'Studentische Beschäftigung mit 40 Monatsstunden – FG Beispiele', 'Berlin, Germany', 'Der ganze Text mit Python'],
     ['tag:tu:Vacancy/1', 'Studentische Beschäftigung mit 40 Monatsstunden – FG Beispiele', 'Berlin, Germany', 'Fakultät IV, FG Beispiele\n\n- Python lernen'],
   ]);
-  assert.equal(atom.pages.get('2026-12-01T10:00:00.000Z https://www.jobs.tu-berlin.de/stellenausschreibungen/1'), null, 'a missing page is not asked for again');
+  atom.opened.length = 0; await syndication(feed('syndication', tub, { options: { location: 'Berlin', country: 'Germany' } }), atom.context);
+  assert.deepEqual(atom.opened, [tub], 'a missing page is not asked for again');
 
   const plain = 'https://jobs.anders.example/feed.rss', unknown = site({ [plain]: rss(items('https://jobs.anders.example/1/a')) });
   await syndication(feed('syndication', plain), unknown.context);

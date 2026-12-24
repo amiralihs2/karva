@@ -2,8 +2,9 @@ import { useState } from 'react';
 import { ArrowRight, Check, FileText, Filter, Globe, ListChecks, LoaderCircle, Search, Square, Telescope } from 'lucide-react';
 import type { Workspace } from '../../src/domain.ts';
 import type { JobSettings, JobsSnapshot, PipelineStep, SearchRun } from '../../src/jobs/types.ts';
-import { ago, counted, isBoard, newLeads, pipelineSteps, providerNames, runNotes, runResult, scoutShares, searchSetup, sourceName } from '../jobs.ts';
+import { ago, beforeKey, counted, isBoard, newLeads, pipelineSteps, providerNames, runNotes, runResult, scoutShares, searchSetup, sourceName } from '../jobs.ts';
 import { api } from '../api.ts';
+import { keysSaved } from '../keys.ts';
 import type { JobsController } from '../useJobs.ts';
 import { focusSoon, Notice } from './Primitives.tsx';
 
@@ -34,9 +35,10 @@ function Trail({ run }: { run?: SearchRun }) {
 
 function Details({ run }: { run: SearchRun }) {
   if (!run.sources.length) return null;
-  return <details className="source-details"><summary>Sources{run.sources.some(source => source.error || source.status === 'failed') ? ' · some could not be read' : ''}</summary>
+  const saved = keysSaved(), failed = run.sources.map(source => !!source.error || source.status === 'failed'), old = run.sources.map((source, index) => failed[index] && beforeKey(run, source.source, saved));
+  return <details className="source-details"><summary>Sources{failed.some((bad, index) => bad && !old[index]) ? ' · some could not be read' : ''}</summary>
     <ul className="source-list">{run.sources.map((source, index) => <li key={`${source.source}-${index}`}><strong>{isBoard(source.source) ? `Career pages on ${providerNames[source.source]}` : sourceName(source.source)}</strong>
-      <span>{source.status === 'failed' ? '' : `${source.fetched.toLocaleString('en-GB')} read, ${source.kept.toLocaleString('en-GB')} fit`}{source.error || source.status === 'failed' ? <span className="failed">{source.error ?? 'Did not answer.'}</span> : null}</span></li>)}</ul></details>;
+      <span>{source.status === 'failed' ? '' : `${source.fetched.toLocaleString('en-GB')} read, ${source.kept.toLocaleString('en-GB')} fit`}{old[index] ? 'You changed or removed the key after this search.' : failed[index] ? <span className="failed">{source.error ?? 'Did not answer.'}</span> : null}</span></li>)}</ul></details>;
 }
 
 /** What the user must know or do stays in view; only the table of sources is folded away. */

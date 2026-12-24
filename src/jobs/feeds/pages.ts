@@ -1,9 +1,10 @@
 import { list, parseJson, places, posting, row, rows, SourceError, str } from '../boards.ts';
-import { boardAgeDays } from '../filter.ts';
+import { boardAgeDays, inGermany, knownTown } from '../filter.ts';
 import { htmlToText } from '../text.ts';
 import type { Posting } from '../types.ts';
-import { anyDate } from './dates.ts';
-import { type Feed, type FeedContext, type FeedReader, FeedRefused } from './types.ts';
+import { anyDate, lastMoment } from './dates.ts';
+import { openPages, type Page } from './opened.ts';
+import type { Feed, FeedContext, FeedReader } from './types.ts';
 
 type Row = Record<string, unknown>;
 /** Job pages opened per feed and run; the rest continues at the next run, because opened pages are remembered. */
@@ -22,28 +23,11 @@ const readable = (text: string) => { try { return decodeURIComponent(text); } ca
 const countryName = (value: unknown) => { const name = str(value) || str(row(value).name); return /^(?:de|deu|ger|deutschland|germany)$/i.test(name) ? 'Germany' : name.length === 2 ? name.toUpperCase() : name; };
 const tooOld = (date: string | undefined, now: Date) => !!date && Date.parse(date) < now.getTime() - boardAgeDays * 86_400_000;
 
-type Page = { url: string; version: string; open(): Promise<Posting | undefined> };
-/** Opens each page once. A few failures in a row stop the run; a refusal stops it at once. */
-async function openPages(pages: Page[], { cache, signal }: FeedContext): Promise<Posting[]> {
-  const found: Posting[] = [];
-  let opened = 0, read = 0, failures = 0, problem: unknown;
-  for (const { url, version, open } of pages) {
-    signal.throwIfAborted();
-    let known = cache.get(url, version);
-    if (known === undefined && opened < pagesPerRun && failures < 3) {
-      opened++;
-      try { known = await open() ?? null; read++; failures = 0; cache.set(url, version, known); } catch (error) {
-        signal.throwIfAborted();
-        // Without this, one closed page would end every later run at the same place.
-        if (error instanceof FeedRefused) { cache.set(url, version, null); throw error; }
-        if (!(error instanceof SourceError)) throw error;
-        if (error.status === 404 || error.status === 410) cache.set(url, version, null); else { failures++; problem = error; }
-      }
-    }
-    if (known) found.push(known);
-  }
-  if (problem && !read && !found.length) throw problem;
-  return found;
+/** What was found counts, even when the site refused a page; without anything the reading failed. */
+async function opened(feed: Feed, context: FeedContext, pages: Page[]): Promise<Posting[]> {
+  const { found, problem } = await openPages(feed, context, pages, pagesPerRun);
+  if (problem && !found.size) throw problem;
+  return [...found.values()];
 }
 
 /** Runs one search after another and keeps what each one found before a problem; the feed only fails when none of them worked. */
@@ -93,27 +77,27 @@ function jsonLd(page: string): Row[] {
 }
 const isType = (node: Row, name: string) => [node['@type']].flat().some((type) => str(type).replace(/^.*[/:#]/, '') === name);
 
-/** The job advert of one page, or undefined when there is none, it has no text or its deadline is over. */
-export function readJobPage(feed: Feed, url: string, page: string, now: Date, known: { location?: string; postedAt?: string } = {}): Posting | undefined {
-  const nodes = jsonLd(page), job = nodes.find((node) => isType(node, 'JobPosting') && str(node.title ?? node.name) && str(node.description));
-  if (!job) return;
-  const ids = new Map(nodes.filter((node) => Object.keys(node).length > 1).map((node) => [str(node['@id']), node]));
+/** The job advert of one page with its deadline. {}: the advert has no title or text. undefined: a page without any advert, like a maintenance page. */
+export function readJobPage(feed: Feed, url: string, page: string, known: { location?: string; postedAt?: string } = {}): { posting?: Posting } | undefined {
+  const nodes = jsonLd(page), adverts = nodes.filter((node) => isType(node, 'JobPosting')), job = adverts.find((node) => str(node.title ?? node.name) && str(node.description));
+  if (!job) return adverts.length ? {} : undefined;
+  const ids = new Map(nodes.filter((node) => str(node['@id']) && Object.keys(node).length > 1).map((node) => [str(node['@id']), node]));
   const whole = (value: unknown) => typeof value === 'string' ? { name: value } : (Object.keys(row(value)).length === 1 && ids.get(str(row(value)['@id']))) || row(value);
-  const ends = anyDate(job.validThrough);
-  // A date without a time means the end of that day.
-  if (ends && Date.parse(ends) + (/T\d/.test(str(job.validThrough)) ? 0 : 86_400_000) < now.getTime()) return;
-  const country = feed.options?.country ?? '', remote = [job.jobLocationType].flat().some((type) => /telecommute/i.test(str(type)));
+  const { country = '', town: marker = '' } = feed.options ?? {}, closesAt = lastMoment(job.validThrough), at = marker ? page.indexOf(marker) : -1;
+  const shown = at < 0 ? '' : line(page.slice(at + marker.length, at + marker.length + 100).split(/["<✓|]/)[0]!).trim();
+  const remote = [job.jobLocationType].flat().some((type) => /telecommute/i.test(str(type)));
   const found = [job.jobLocation].flat().slice(0, 50).flatMap((value) => {
     const place = whole(value), address: Row = typeof place.address === 'string' ? { addressLocality: place.address } : row(place.address);
     const land = countryName([address.addressCountry].flat()[0]) || country, region = line(str(address.addressRegion));
-    const towns = [address.addressLocality].flat().slice(0, 50).map((town) => line(str(town))).filter(Boolean);
-    return (towns.length ? towns : [line(str(address.postalCode)) || line(str(place.name))]).map((town) => [town, region.length > 3 && !town.includes(region) ? region : '', town.includes(land) ? '' : land].filter(Boolean).join(', '));
+    const towns = [address.addressLocality].flat().slice(0, 50).map((town) => line(str(town))).filter((town) => /\p{L}/u.test(town));
+    // A postcode alone would look like the name of a town.
+    return (towns.length ? towns : [str(address.postalCode) ? shown : line(str(place.name))]).map((town) => [town, region.length > 3 && !town.includes(region) ? region : '', town.includes(land) ? '' : land].filter(Boolean).join(', '));
   });
   const allowed = [job.applicantLocationRequirements].flat().slice(0, 50).map((value) => countryName(whole(value)));
-  return posting({
+  return { posting: posting({
     source: feed.id, sourceId: readable(new URL(url).pathname).slice(1, 200), url, title: job.title ?? job.name, company: feed.options?.company !== 'site' && str(whole(job.hiringOrganization).name) || feed.name,
-    location: known.location || places(found.filter((name) => name !== country)) || places(allowed) || [feed.options?.location ?? '', country].filter(Boolean).join(', '), remote, description: htmlToText(str(job.description)), postedAt: anyDate(job.datePosted) ?? known.postedAt,
-  });
+    location: known.location || places(found.filter((name) => name !== country)) || places(allowed) || [feed.options?.location ?? '', country].filter(Boolean).join(', '), remote, description: htmlToText(str(job.description)), postedAt: anyDate(job.datePosted) ?? known.postedAt, ...(closesAt ? { closesAt } : {}),
+  }) };
 }
 
 function sitemapEntries(body: string) {
@@ -127,10 +111,11 @@ const pageLinks = (body: string) => body.split(/\bhref="/).slice(1).map((part) =
  * Any site that lists its job pages in a sitemap and describes each job as schema.org JobPosting. Options:
  * path: where the job pages start; titles 'address': the address contains the title, so other jobs are never opened;
  * lastmod 'ignore': the site changes this date every day; list 'links': an HTML list instead of a sitemap; country and location: used when the page names none;
- * company 'site': the page names only a department, so the name from the registry is used.
+ * company 'site': the page names only a department, so the name from the registry is used; place 'address': the address names the town in front of the title;
+ * town: the words in front of the town, for pages whose data has only a postcode.
  */
 export const jobposting: FeedReader = async (feed, context) => {
-  const { path = '/', titles, lastmod, list: kind } = feed.options ?? {}, start = new URL(feed.url);
+  const { path = '/', titles, lastmod, list: kind, place } = feed.options ?? {}, start = new URL(feed.url);
   const entries = (kind === 'links' ? pageLinks : sitemapEntries)(await context.read(feed.url, { accept: kind === 'links' ? html : xml }));
   const pages = new Map<string, { version: string; date?: string }>();
   for (const { address, changed } of entries) {
@@ -140,8 +125,13 @@ export const jobposting: FeedReader = async (feed, context) => {
     if (!pages.has(url.href)) pages.set(url.href, { version: lastmod === 'ignore' ? '' : changed, date: lastmod === 'ignore' ? undefined : anyDate(changed) });
   }
   if (kind === 'links' && !pages.size) throw unreadable();
-  const wanted = [...pages].map(([url, page]) => ({ url, ...page })).filter(({ url }) => titles !== 'address' || context.wants(readable(new URL(url).pathname.slice(path.length)).replace(/[-_/+.]+/g, ' ')));
-  return openPages(newest(wanted.map((page) => ({ ...page, number: Number(page.url.match(/\d{5,15}(?!.*\d{5})/)?.[0] ?? 0) }))).map(({ url, version }) => ({ url, version, open: async () => readJobPage(feed, url, await context.read(url, { accept: html, maxBytes: pageBytes }), context.now) })), context);
+  const wanted = [...pages].flatMap(([url, page]) => {
+    const parts = readable(new URL(url).pathname.slice(path.length)).replace(/[-_+.]+/g, ' ').split('/'), text = parts.join(' '), fit = titles === 'address' ? Number(context.wants(text)) : 1;
+    // Jobs abroad are left out later anyway, so their pages come last. For Personio only a known foreign place is abroad; without a source an unknown one is, too.
+    const german = (source: string) => inGermany({ location: place ? parts[0]! : text, remote: false, source }), near = !german('personio') ? 0 : place && german('') ? 2 : 1;
+    return fit > 0 ? [{ url, ...page, fit: near * 1e6 + fit }] : [];
+  });
+  return opened(feed, context, newest(wanted.map((page) => ({ ...page, number: Number(page.url.match(/\d{5,15}(?!.*\d{5})/)?.[0] ?? 0) }))).map(({ url, version, fit }) => ({ url, version, fit, open: async () => readJobPage(feed, url, await context.read(url, { accept: html, maxBytes: pageBytes })) })));
 };
 
 // ---- Eightfold: Infineon, Vodafone -------------------------------------------------------------------------------
@@ -162,18 +152,19 @@ export const eightfold: FeedReader = async (feed, context) => {
   });
   const jobs = [...new Map(positions.map((job) => [str(job.id), job])).values()].flatMap((job) => {
     const id = str(job.id), date = anyDate(job.postedTs), location = places((Array.isArray(job.standardizedLocations) && job.standardizedLocations.length ? job.standardizedLocations : [job.locations].flat()).map(shortPlace));
-    return /^\d{1,30}$/.test(id) && /\bGermany\b/.test(location) && !tooOld(date, context.now) && context.wants(line(str(job.name))) ? [{ id, job, date, location }] : [];
+    const fit = Number(context.wants(line(str(job.name))));
+    return /^\d{1,30}$/.test(id) && /\bGermany\b/.test(location) && !tooOld(date, context.now) && fit > 0 ? [{ id, job, date, location, fit }] : [];
   });
-  return openPages(newest(jobs).map(({ id, job, date, location }) => {
+  return opened(feed, context, newest(jobs).map(({ id, job, date, location, fit }) => {
     const url = `${start.origin}/api/pcsx/position_details?${new URLSearchParams({ position_id: id, domain, hl: 'de' })}`;
-    return { url, version: str(job.postedTs), open: async () => {
+    return { url, version: str(job.postedTs), fit, open: async () => {
       const detail = row(row(parseJson(await context.read(url, { accept: json }))).data), link = URL.parse(str(detail.publicUrl)), description = htmlToText(str(detail.jobDescription));
-      return description ? posting({
+      return description ? { posting: posting({
         source: feed.id, sourceId: id, url: link?.origin === start.origin ? link.href : `${start.origin}/careers/job/${id}`, title: job.name, company: feed.name,
         location, remote: /^remote/i.test(str(job.workLocationOption)), description, postedAt: date,
-      }) : undefined;
+      }) } : Object.keys(detail).length ? {} : undefined;
     } };
-  }), context);
+  }));
 };
 
 // ---- BMW ---------------------------------------------------------------------------------------------------------
@@ -204,20 +195,20 @@ export const bmw: FeedReader = async (feed, context) => {
     }
   });
   const jobs = [...new Map(table.map((job) => [str(job.id), job])).values()].flatMap((job) => {
-    const id = str(job.id), date = anyDate(job.date);
-    return /^\d{1,20}$/.test(id) && !tooOld(date, context.now) && context.wants(str(job.title)) ? [{ id, job, date }] : [];
+    const id = str(job.id), date = anyDate(job.date), fit = Number(context.wants(str(job.title)));
+    return /^\d{1,20}$/.test(id) && !tooOld(date, context.now) && fit > 0 ? [{ id, job, date, fit }] : [];
   });
-  return openPages(newest(jobs).map(({ id, job, date }) => {
+  return opened(feed, context, newest(jobs).map(({ id, job, date, fit }) => {
     const url = `${start.origin}/de/de/jobfinder/job-description.${id}.html`;
-    return { url, version: str(job.date), open: async () => {
+    return { url, version: str(job.date), fit, open: async () => {
       const page = await context.read(url, { accept: html, maxBytes: pageBytes }), description = blocks(page, 'itemprop="description"').map(htmlToText).filter(Boolean).join('\n\n');
       // The list has only the town; the page names the country.
       const [town = '', country = ''] = ['addressLocality', 'addressRegion'].map((name) => line(blocks(page, `itemprop="${name}"`)[0] ?? ''));
-      return description ? posting({
+      return description ? { posting: posting({
         source: feed.id, sourceId: id, url, title: job.title, company: str(job.company) || feed.name, location: [town || str(job.town), countryName(country)].filter(Boolean).join(', '), remote: false, description, postedAt: date,
-      }) : undefined;
+      }) } : undefined;
     } };
-  }), context);
+  }));
 };
 
 // ---- Phenom: Allianz, EnBW ---------------------------------------------------------------------------------------
@@ -259,16 +250,26 @@ export const phenom: FeedReader = async (feed, context) => {
     }
   });
   const jobs = [...new Map(answers.map((job) => [str(job[idField]), job])).values()].flatMap((job) => {
-    const id = str(job[idField]), date = anyDate(job.postedDate), title = line(str(job.title)), country = countryName(job.country);
-    return /^\w{1,80}$/.test(id) && title && country === 'Germany' && !tooOld(date, context.now) && context.wants(title) ? [{ id, title, date, location: [line(str(job.city)), country].filter(Boolean).join(', ') }] : [];
+    const id = str(job[idField]), date = anyDate(job.postedDate), title = line(str(job.title)), country = countryName(job.country), fit = Number(context.wants(title));
+    return /^\w{1,80}$/.test(id) && title && country === 'Germany' && !tooOld(date, context.now) && fit > 0 ? [{ id, title, date, fit, location: [line(str(job.city)), country].filter(Boolean).join(', ') }] : [];
   });
-  return openPages(newest(jobs).map(({ id, title, date, location }) => {
+  return opened(feed, context, newest(jobs).map(({ id, title, date, location, fit }) => {
     const url = new URL(`job/${id}/${encodeURIComponent(title.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, ''))}`, start).href;
-    return { url, version: date ?? '', open: async () => readJobPage(feed, url, await context.read(url, { accept: html, maxBytes: pageBytes }), context.now, { location, postedAt: date }) };
-  }), context);
+    return { url, version: date ?? '', fit, open: async () => readJobPage(feed, url, await context.read(url, { accept: html, maxBytes: pageBytes }), { location, postedAt: date }) };
+  }));
 };
 
 // ---- GermanTechJobs ----------------------------------------------------------------------------------------------
+
+/** Towns seen in this feed that the filter does not know. */
+const smallTowns = new Set(`Ahrensburg|Amerang|Bad Ems|Bad Friedrichshall|Bad Mergentheim|Bendorf|Blaustein|Blumberg|Bönningstedt|Boppard|Espelkamp|Esslingen am Neckar|Fürstenfeldbruck|Germering|Gifhorn|Greven|Groß Lindow|Hameln|Hauzenberg|Holzgerlingen|Ihlow Riepe|Immenstaad
+Inzell|Ladbergen|Magstadt|Neckarsulm|Neustadt|Neuwied|Oberhaching|Olching|Ötigheim|Pulheim|Ruhla-Thal|Sauerlach|Schönaich|Senden|Siegsdorf|Stahnsdorf|Vellmar|Waldbronn|Warendorf|Windhagen|Wutha-Farnroda`.split(/[|\n]/));
+/** The feed has no field for the place, but many titles end with it: "Data Engineer - Kiel". Only known names count; any other ending belongs to the title. */
+function titlePlace(text: string) {
+  const at = text.lastIndexOf(' - '), towns = at < 1 ? [] : text.slice(at + 3).split(/\s(?:und|and|oder|or)\s|[,/]/).map((town) => town.trim());
+  if (!towns.length || !towns.every((town) => smallTowns.has(town) || knownTown(town))) return { title: text, location: 'Germany' };
+  return { title: text.slice(0, at).trim(), location: places(towns.map((town) => smallTowns.has(town) || inGermany({ location: town, remote: false, source: '' }) ? `${town}, Germany` : town)) };
+}
 
 export const germantechjobs: FeedReader = async (feed, context) => {
   const body = await context.read(feed.url, { accept: xml, maxBytes: 40_000_000 });
@@ -281,7 +282,7 @@ export const germantechjobs: FeedReader = async (feed, context) => {
     if (at < 1 || url?.origin !== new URL(feed.url).origin || tooOld(postedAt, context.now) || !context.wants(heading.slice(0, at))) continue;
     url.search = '';
     const job = posting({
-      source: feed.id, sourceId: readable(url.pathname).replace(/^\/jobs\//, '').slice(0, 200), url: url.href, title: heading.slice(0, at), company: heading.slice(at + 3), location: 'Germany', remote: false,
+      source: feed.id, sourceId: readable(url.pathname).replace(/^\/jobs\//, '').slice(0, 200), url: url.href, ...titlePlace(heading.slice(0, at)), company: heading.slice(at + 3), remote: false,
       description: htmlToText(inside(item, 'content:encoded') || inside(item, 'description')).replace(/^Salary:.*\n*/i, ''), postedAt,
     });
     if (job) found.set(job.sourceId, job);

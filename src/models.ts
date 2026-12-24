@@ -21,8 +21,8 @@ export class AiModels {
   private state<T>(key: string, schema: z.ZodType<T>) { try { return schema.safeParse(this.database.getState(key)).data; } catch { return undefined; } }
   choices(): AiChoices { return this.state('aiModels', aiChoicesSchema) ?? {}; }
   private stored() { return this.state('aiCatalog', catalogSchema); }
-  /** The next use reads the list again, but the old one still helps when that fails. */
-  expire() { const stored = this.stored(); this.failure = undefined; if (stored) this.database.setState('aiCatalog', { ...stored, at: 0 }); }
+  /** The next use reads the list again, but the old one still helps when that fails. An answer still on its way may be older than this, so it is not kept. */
+  expire() { const stored = this.stored(); this.account++; this.pending = undefined; this.failure = undefined; if (stored) this.database.setState('aiCatalog', { ...stored, at: 0 }); }
   forget() { this.account++; this.pending = undefined; this.failure = undefined; this.database.setState('aiCatalog', null); }
 
   private read() {

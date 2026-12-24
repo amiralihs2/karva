@@ -67,14 +67,16 @@ export class WorkspaceService {
   }
   async startAnalysis() {
     if (this.active) throw new AppError(409, 'An analysis is already running.');
-    const document = this.database.document();
-    if (!document) throw new AppError(400, 'Import your CV first.');
+    if (!this.database.document()) throw new AppError(400, 'Import your CV first.');
     const setup = await this.models.current();
     if (!setup) throw new AppError(400, 'Connect ChatGPT and choose a model in Settings first.');
     const ai = resolvePart('cv', setup), note = unavailableNote('cv', ai), limit = ai.thinking === 'high' ? 300_000 : 120_000;
     // Last, so that nothing else can start between this and marking the analysis as running.
     await this.makeRoom?.();
     if (this.active) throw new AppError(409, 'An analysis is already running.');
+    // Read only now: another CV may have been imported while this waited.
+    const document = this.database.document();
+    if (!document) throw new AppError(400, 'Import your CV first.');
     const run: AnalysisRun = {
       id: randomUUID(), documentId: document.id, status: 'running', stage: 'reading', model: ai.model,
       createdAt: new Date().toISOString(), events: [{ at: new Date().toISOString(), message: 'CV text read locally. Original document kept unchanged.' }, ...(note ? [{ at: new Date().toISOString(), message: note }] : [])],

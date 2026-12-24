@@ -2,8 +2,9 @@ import { list, parseJson, places, posting, row, rows, SourceError, str } from '.
 import { inGermany } from '../filter.ts';
 import { htmlToText } from '../text.ts';
 import type { Posting } from '../types.ts';
-import { anyDate } from './dates.ts';
-import { type Feed, type FeedContext, type FeedReader, FeedRefused } from './types.ts';
+import { anyDate, lastMoment } from './dates.ts';
+import { openPages, type Page } from './opened.ts';
+import type { Feed, FeedContext, FeedReader } from './types.ts';
 
 type Row = Record<string, unknown>;
 const maxItems = 5000;
@@ -36,30 +37,17 @@ function place(feed: Feed, town: string, land = '') {
   return region && !name.toLowerCase().includes(region.toLowerCase()) ? [name, region].filter(Boolean).join(', ') : name;
 }
 
-type Pages = { limit: number; path: RegExp; /** The feed's short text may also show that a job fits. */ short?: boolean; skip?(posting: Posting): boolean; version(posting: Posting): string; read(html: string, posting: Posting): Posting | null; merge(posting: Posting, page: Posting): Posting };
-/** Opens job pages not opened before, at most `limit` per run and only for jobs the user may want. A refusal ends the whole reading. */
+type Pages = { limit: number; path: RegExp; /** The feed's short text may also show that a job fits. */ short?: boolean; skip?(posting: Posting): boolean; version(posting: Posting): string; /** undefined: the page does not say what it should. */ read(html: string, posting: Posting): Posting | undefined; merge(posting: Posting, page: Posting): Posting };
+/** Adds what only the job page says, for at most `limit` new pages per run and only for jobs the user may want. The feed itself counts even when the site refuses a page. */
 async function withPages(feed: Feed, context: FeedContext, postings: Posting[], pages: Pages) {
-  let left = pages.limit, failures = 0;
-  const found: Posting[] = [], home = URL.parse(feed.url)?.host;
-  for (const entry of postings) {
-    const url = URL.parse(entry.url), version = pages.version(entry);
-    let page = context.cache.get(entry.url, version);
-    if (page === undefined && left > 0 && !pages.skip?.(entry) && url?.protocol === 'https:' && url.host === home && pages.path.test(url.pathname) && (context.wants(entry.title) || pages.short && context.wants(entry.description.slice(0, 400)))) {
-      left--;
-      try {
-        page = pages.read(await context.read(entry.url, { accept: 'text/html', maxBytes: 3_000_000 }), entry);
-        failures = 0;
-      } catch (error) {
-        context.signal.throwIfAborted();
-        if (error instanceof FeedRefused) throw error;
-        // A page that is gone is not asked for again; any other failure gets a new chance at the next reading.
-        if (error instanceof SourceError && (error.status === 404 || error.status === 410)) page = null; else if (++failures >= 3) left = 0;
-      }
-      if (page !== undefined) context.cache.set(entry.url, version, page);
-    }
-    found.push(page ? pages.merge(entry, page) : entry);
-  }
-  return found;
+  const home = URL.parse(feed.url)?.host, { found, closed } = await openPages(feed, context, postings.map((entry): Page => {
+    const url = URL.parse(entry.url), allowed = pages.limit > 0 && !pages.skip?.(entry) && url?.protocol === 'https:' && url.host === home && pages.path.test(url.pathname);
+    return {
+      url: entry.url, version: pages.version(entry), fit: allowed ? Number(context.wants(entry.title)) || (pages.short ? Number(context.wants(entry.description.slice(0, 400))) : 0) : 0,
+      open: async () => { const posting = pages.read(await context.read(entry.url, { accept: 'text/html', maxBytes: 3_000_000 }), entry); return posting && { posting }; },
+    };
+  }), pages.limit);
+  return postings.filter((entry) => !closed.has(entry.url)).map((entry) => { const page = found.get(entry.url); return page ? pages.merge(entry, page) : entry; });
 }
 
 // All these career sites run on the same servers, which refuse bursts, so they are read one after another.
@@ -77,15 +65,16 @@ export const successfactors: FeedReader = (feed, context) => {
       const land = /^[A-Z]{2}$/.test(last) ? parts.pop()! : '';
       return posting({
         source: feed.id, sourceId: line(element(item, 'g:id')) || line(element(item, 'guid')), url: line(element(item, 'link')), title: where && title.endsWith(suffix) ? title.slice(0, -suffix.length) : title,
-        company: line(element(item, 'g:employer')) || feed.name, location: place(feed, parts.join(', '), land), remote: /\bremote\b/i.test(where), description: htmlToText(element(item, 'description')),
+        // One lower-case word like "mantruckbu" is the account name of the site, not an employer.
+        company: line(element(item, 'g:employer')).replace(/^[a-z\d_-]+$/, '') || feed.name, location: place(feed, parts.join(', '), land), remote: /\bremote\b/i.test(where), description: htmlToText(element(item, 'description')),
       });
     })).sort((a, b) => Number(b.sourceId) - Number(a.sourceId) || 0);
     // The date is only on the job page. Higher numbers are newer jobs, so those come first; the rest follow at later readings.
     return withPages(feed, context, postings, {
-      limit: 8, skip: (entry) => !inGermany(entry), path: /^\/(?:[\w-]{1,60}\/)?job\//, version: () => '1', merge: (entry, page) => ({ ...entry, ...(page.postedAt ? { postedAt: page.postedAt } : {}) }),
+      limit: feed.options?.dates === 'none' ? 0 : 8, skip: (entry) => !inGermany(entry), path: /^\/(?:[\w-]{1,60}\/)?job\//, version: () => '1', merge: (entry, page) => ({ ...entry, ...(page.postedAt ? { postedAt: page.postedAt } : {}) }),
       read(html, entry) {
         const at = html.indexOf('itemprop="datePosted"'), tag = at < 0 ? '' : html.slice(Math.max(html.lastIndexOf('<', at), at - 300), at + 300).split('>')[0]!, date = anyDate(tag.match(/content="([^"]{1,60})"/)?.[1]);
-        return date ? { ...entry, description: '', postedAt: date } : null;
+        return date ? { ...entry, description: '', postedAt: date } : undefined;
       },
     });
   });
@@ -107,7 +96,7 @@ export const dvinci: FeedReader = async (feed, context) => {
     return languages.sort(([a, ...first], [b, ...second]) => second.length - first.length || Number(b!.language === 'en') - Number(a!.language === 'en'))[0]!;
   });
   return usable(chosen.map((job) => {
-    const opening = row(job.jobOpening), end = anyDate(job.endDate);
+    const opening = row(job.jobOpening), end = lastMoment(job.endDate);
     if (end && Date.parse(end) < context.now.getTime()) return;
     const title = str(job.position), subtitle = str(job.subtitle), names = headings[str(job.language)] ?? headings.en!;
     const towns = list(opening.locations).slice(0, 50).map((entry) => {
@@ -121,7 +110,7 @@ export const dvinci: FeedReader = async (feed, context) => {
     return posting({
       source: feed.id, sourceId: str(job.id), url: str(job.jobPublicationURL), title: !subtitle ? title : `${title}${/^[-–(\p{Ll}]/u.test(subtitle) ? ' ' : ' – '}${subtitle}`,
       // A company group names the subsidiary here; research centres and hospitals name the institute.
-      company: group && unit || feed.name, location: places(towns) || place(feed, line(str(opening.location))), remote: false, postedAt: dates.find((date) => date && Date.parse(date) <= context.now.getTime()),
+      company: group && unit || feed.name, location: places(towns) || place(feed, line(str(opening.location))), remote: false, postedAt: dates.find((date) => date && Date.parse(date) <= context.now.getTime()), ...(end ? { closesAt: end } : {}),
       description: [group ? '' : unit, part(job.introduction), part(job.tasks, names[0]), part(job.profile, names[1]), part(job.weOffer, names[2]), part(job.closingText)].filter(Boolean).join('\n\n'),
     });
   }));
@@ -160,28 +149,28 @@ function jobData(html: string): Row | undefined {
     } catch { /* The next block may be readable. */ }
   }
 }
-function jobPage(feed: Feed, html: string, entry: Posting): Posting | null {
-  const job = jobData(html), text = job && htmlToText(str(job.description));
-  if (!job || !text) return null;
+function jobPage(feed: Feed, html: string, entry: Posting): Posting | undefined {
+  const job = jobData(html), text = job && htmlToText(str(job.description)), closesAt = lastMoment(job?.validThrough);
+  if (!job || !text) return;
   const spots = [job.jobLocation].flat().slice(0, 50).map((spot) => row(row(spot).address)).map((address) => {
     const land = str(address.addressCountry) || str(row(address.addressCountry).name), town = str(address.addressLocality);
     return town || land ? place(feed, town, land) : '';
   });
-  return { ...entry, company: line(str(row(job.hiringOrganization).name)).slice(0, 200) || entry.company, location: places(spots).slice(0, 600) || entry.location, description: text.slice(0, 12_000).trim() };
+  return { ...entry, company: line(str(row(job.hiringOrganization).name)).slice(0, 200) || entry.company, location: places(spots).slice(0, 600) || entry.location, description: text.slice(0, 12_000).trim(), ...(closesAt ? { closesAt } : {}) };
 }
 
 const latin = new TextDecoder('windows-1252');
 /** DFKI's own job list. It also holds names and addresses of recruiters, which are never read. */
 function dfki(feed: Feed, body: string, now: Date) {
   return rows(row(parseJson(body)).jobs).slice(0, maxItems).map((job) => {
-    const internet = row(row(job.publication).internet), end = anyDate(internet.closing_date), file = URL.parse(str(job.weblink))?.pathname.split('/').at(-1) ?? '';
-    if (job.status !== 'open' || job.display_in_list === 'N' || end && Date.parse(end) + 86_400_000 < now.getTime() || !/^[\w-]{1,200}\.html$/.test(file)) return;
+    const internet = row(row(job.publication).internet), end = lastMoment(internet.closing_date), file = URL.parse(str(job.weblink))?.pathname.split('/').at(-1) ?? '';
+    if (job.status !== 'open' || job.display_in_list === 'N' || end && Date.parse(end) < now.getTime() || !/^[\w-]{1,200}\.html$/.test(file)) return;
     const extra = Object.values(row(job.classifications)).map(row), values = (name: string) => list(extra.find((entry) => str(entry.name) === name)?.values).map((value) => str(value.class_val)).filter(Boolean);
     const title = (values('Stellenausschreibung Titel lang - DE')[0] ?? str(job.title)).replace(/[\x80-\x9f]/g, (sign) => latin.decode(Uint8Array.of(sign.charCodeAt(0))));
     return posting({
       // The listed address only redirects; this is where it leads.
       source: feed.id, sourceId: str(job.id), url: `${new URL(feed.url).origin}/ausschreibung/${file}`, title, company: feed.name, location: places(values('Standort').map((town) => place(feed, town))) || place(feed, ''),
-      remote: false, description: values('Bereich').join(', '), postedAt: anyDate(internet.publish_date),
+      remote: false, description: values('Bereich').join(', '), postedAt: anyDate(internet.publish_date), ...(end ? { closesAt: end } : {}),
     });
   });
 }
@@ -213,6 +202,6 @@ export const syndication: FeedReader = async (feed, context) => {
   const postings = usable(found).sort((a, b) => (b.postedAt ?? '').localeCompare(a.postedAt ?? '')), path = jobPages[URL.parse(feed.url)?.host ?? ''];
   return !path ? postings : withPages(feed, context, postings, {
     limit: 20, path, short: true, version: (entry) => versions.get(entry.sourceId) ?? entry.postedAt ?? '1', read: (html, entry) => jobPage(feed, html, entry),
-    merge: (entry, page) => ({ ...entry, company: page.company, location: page.location, description: page.description }),
+    merge: (entry, page) => ({ ...entry, company: page.company, location: page.location, description: page.description, ...(page.closesAt ? { closesAt: page.closesAt } : {}) }),
   });
 };
