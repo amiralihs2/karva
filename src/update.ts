@@ -10,8 +10,9 @@ type Options = { repository: string; branch?: string; appPath?: string; run?: Ru
 const exists = (path: string) => access(path).then(() => true, () => false);
 const minutes = 60_000;
 
-// A Dock app has a bare PATH, so npm is looked up next to the Node.js that runs Karva.
-const environment = () => ({ ...process.env, PATH: [dirname(process.execPath), process.env.PATH, '/usr/bin', '/bin'].filter(Boolean).join(delimiter), GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' });
+// A Dock app has a bare PATH, so npm is looked up next to the Node.js that runs Karva. Vite sets NODE_ENV in this
+// process when it builds the interface at startup; npm would then skip the build tools the next version needs.
+export const environment = () => ({ ...process.env, NODE_ENV: undefined, PATH: [dirname(process.execPath), process.env.PATH, '/usr/bin', '/bin'].filter(Boolean).join(delimiter), GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' });
 
 /** Updates this checkout from GitHub's main branch, and puts the previous version back when any step fails. */
 export class Updater {
@@ -74,7 +75,7 @@ export class Updater {
   private async apply(from: UpdateStatus, commit: string) {
     const { repository, appPath } = this.options;
     const previous = from.current!.commit;
-    const stage = (step: UpdateStatus['step']) => { this.status = { ...from, state: 'installing', step, message: undefined }; };
+    const stage = (step: UpdateStatus['step']) => { this.status = { ...from, state: 'installing', step, message: undefined, detail: undefined }; };
     const held: string[] = [];
     // Finished folders are moved aside, not rebuilt, so undoing needs no network and cannot fail halfway.
     const hold = async (name: string) => {
@@ -93,7 +94,7 @@ export class Updater {
       marker = join(await this.git('rev-parse', '--absolute-git-dir'), 'karva-update');
       await writeFile(marker, `${previous}\n${process.pid}\n`);
       await this.git('merge', '--ff-only', '--quiet', commit); merged = true;
-      if (changed.includes('package-lock.json')) { stage('packages'); await hold('node_modules'); await this.run('npm', ['ci', '--no-audit', '--no-fund'], { timeout: 10 * minutes }); }
+      if (changed.includes('package-lock.json')) { stage('packages'); await hold('node_modules'); await this.run('npm', ['ci', '--include=dev', '--no-audit', '--no-fund'], { timeout: 10 * minutes }); }
       stage('build'); await hold('dist'); await this.run('npm', ['run', 'build'], { timeout: 3 * minutes });
       stage('trial'); await (this.options.trial ?? (() => this.startOnce()))();
       const appChanged = !!appPath && changed.some(file => file.startsWith('macos/') || file === 'scripts/build-mac-app.sh');
@@ -103,11 +104,12 @@ export class Updater {
       await Promise.all(held.map(name => rm(join(repository, `${name}.previous`), { recursive: true, force: true })));
       this.status = { ...from, state: 'restarting', step: undefined, message: undefined };
       this.options.restart(appBuilt ? 'app' : 'server');
-    } catch {
+    } catch (error) {
       const failedAt = this.status.step;
+      const detail = String((error as { stderr?: string }).stderr || (error as Error).message).trim().slice(-600);
       const undone = await this.undo(previous, merged, held, marker).then(() => true, () => false);
-      this.status = { ...from, state: undone ? 'available' : 'failed', message: undone
-        ? `The update didn’t work (${failedAt === 'trial' ? 'the new version didn’t start' : `step: ${failedAt}`}). Your previous version is back and nothing was lost.`
+      this.status = { ...from, state: undone ? 'available' : 'failed', detail, message: undone
+        ? `The update didn’t work (${failedAt === 'trial' ? 'the new version didn’t start' : `it stopped while ${{ backup: 'backing up your data', download: 'downloading', packages: 'installing packages', build: 'preparing the new version', trial: '' }[failedAt ?? 'trial']}`}). Your previous version is back and nothing was lost.`
         : 'The update failed and the previous version couldn’t be fully restored. Your data is safe. Ask for help before restarting Karva.' };
     }
   }

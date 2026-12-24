@@ -5,7 +5,7 @@ import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } fr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WorkspaceDatabase } from '../src/database.ts';
-import { Updater, type RestartKind } from '../src/update.ts';
+import { environment, Updater, type RestartKind } from '../src/update.ts';
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 
@@ -59,7 +59,7 @@ test('packages and the Mac app are rebuilt only when they changed', async t => {
   await publish('package-lock.json', '{}', 'New packages');
   const commit = await publish('macos/KarvaLauncher.swift', '//', 'New window');
   await updater.check(); await finish(commit);
-  assert.deepEqual(calls, ['npm ci --no-audit --no-fund', 'npm run build', 'zsh scripts/build-mac-app.sh → /Users/someone/Applications']);
+  assert.deepEqual(calls, ['npm ci --include=dev --no-audit --no-fund', 'npm run build', 'zsh scripts/build-mac-app.sh → /Users/someone/Applications']);
   assert.deepEqual([restarts, await read('node_modules/version')], [['app'], 'new']);
 });
 for (const [name, options] of [
@@ -70,10 +70,15 @@ for (const [name, options] of [
   const before = head();
   const commit = await publish('package-lock.json', '{}', 'Broken version'); await updater.check();
   const status = await finish(commit);
-  assert.equal(status.state, 'available'); assert.match(status.message!, /previous version is back/);
+  assert.equal(status.state, 'available'); assert.match(status.message!, /previous version is back/); assert.match(status.detail!, /did not start|offline/);
   assert.deepEqual([head(), await read('node_modules/version'), await read('dist/version'), restarts], [before, 'old', 'old', []]);
   assert.deepEqual((await readdir(installed)).filter(file => file.endsWith('.previous') || file === 'package-lock.json'), []);
   await assert.rejects(() => read('.git/karva-update'));
+});
+test('package installs always include build tools, even after Vite marked this process as production', () => {
+  const before = process.env.NODE_ENV; process.env.NODE_ENV = 'production';
+  try { assert.equal(environment().NODE_ENV, undefined); assert.ok(environment().PATH.startsWith(join(process.execPath, '..'))); }
+  finally { if (before === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = before; }
 });
 test('local changes, unpublished commits and test branches are never overwritten', async t => {
   const { publish, updater, installed, read } = await setup(t);

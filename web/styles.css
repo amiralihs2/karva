@@ -132,6 +132,7 @@ kbd { font: 500 var(--fs-mono)/1 var(--mono); padding: var(--kbd-block) var(--kb
 .notice > svg { margin-top: var(--label-gap); }
 .notice.error { background: var(--negative-soft); color: var(--negative); }
 .notice.warning { background: var(--draft-soft); color: var(--draft); border-color: transparent; }
+.notice pre { margin: var(--s2) 0 0; font: 400 var(--fs-mono)/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Setup steps */
 .setup-steps { display: flex; align-items: center; gap: var(--s3); }

@@ -12,7 +12,7 @@ export function UpdateCard({ updates }: { updates: UpdateController }) {
   return <div className="card" aria-live="polite">
     <p className="state">{working || checking ? <LoaderCircle className="spin" /> : null}{heading}</p>
     {status?.current ? <p className="helper">Your version is from {dateFormat.format(new Date(status.current.date))}.</p> : null}
-    {status?.message && !working ? <Notice tone={status.state === 'blocked' ? undefined : 'error'}>{status.message}</Notice> : null}
+    {status?.message && !working ? <Notice tone={status.state === 'blocked' ? undefined : 'error'}>{status.message}{status.detail ? <details><summary>Show details</summary><pre>{status.detail}</pre></details> : null}</Notice> : null}
     {error ? <Notice tone="error">{error}</Notice> : null}
     {status?.state === 'installing' ? <p className="helper">{status.step ? `${steps[status.step]}…` : 'Starting…'} You can leave this page, but keep Karva open.</p> : null}
     {status?.state === 'restarting' ? <p className="helper">The new version opens by itself in a moment.</p> : null}
