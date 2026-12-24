@@ -15,8 +15,9 @@ export function SettingsPage({ controller, updates }: { controller: WorkspaceCon
   const [connecting, setConnecting] = useState(false);
   const [modelError, setModelError] = useState('');
   const connected = !!workspace?.connection.connected;
-  // While reconnecting, the old connection still reads as connected; only a new token means sign-in finished.
-  const [previousExpiry, setPreviousExpiry] = useState<number>();
+  // Counts attempts and remembers how many sign-ins had finished before, so "Start again" and reconnecting both wait correctly.
+  const [attempt, setAttempt] = useState({ number: 0, signIns: 0 });
+  const signIns = workspace?.connection.signIns ?? 0;
   useEffect(() => { setModel(workspace?.connection.model ?? ''); }, [workspace?.connection.model]);
   useEffect(() => {
     if (!connected) return;
@@ -24,21 +25,23 @@ export function SettingsPage({ controller, updates }: { controller: WorkspaceCon
     setLoadingModels(true); setModelError('');
     api<Model[]>('/models', { signal: controller.signal }).then(data => { setModels(data); setModel(previous => previous || data[0]?.slug || ''); }).catch(error => { if (!controller.signal.aborted) setModelError(error.message); }).finally(() => { if (!controller.signal.aborted) setLoadingModels(false); });
     return () => controller.abort();
-  }, [connected]);
+  }, [connected, signIns]);
   useEffect(() => {
     if (!connecting) return;
-    const poll = window.setInterval(() => { void refresh().then(data => { if (data.connection.connected && data.connection.expiresAt !== previousExpiry) setConnecting(false); }).catch(() => {}); }, 2000);
+    const poll = window.setInterval(() => { void refresh().then(data => { if (data.connection.signIns > attempt.signIns) setConnecting(false); }).catch(() => {}); }, 2000);
     const timeout = window.setTimeout(() => setConnecting(false), 300_000);
     return () => { window.clearInterval(poll); window.clearTimeout(timeout); };
-  }, [connecting, previousExpiry, refresh]);
+  }, [connecting, attempt, refresh]);
   const connect = async () => {
     const popup = window.open('about:blank', '_blank');
     if (popup) popup.opener = null;
+    let before = signIns;
     const success = await perform(async () => {
+      before = (await refresh()).connection.signIns;
       const { url } = await api<{ url: string }>('/auth/start', { method: 'POST' });
       if (popup) popup.location.href = url; else window.location.href = url;
     });
-    if (!success) popup?.close(); else { setPreviousExpiry(workspace?.connection.expiresAt); setConnecting(true); }
+    if (!success) popup?.close(); else { setAttempt(previous => ({ number: previous.number + 1, signIns: before })); setConnecting(true); }
   };
   return <div className="page"><PageIntro title="Settings">Your ChatGPT account, the model Karva uses, updates and your data.</PageIntro>{controller.error ? <Notice tone="error">{controller.error}</Notice> : null}
     <section className="settings-row"><div><h2 className="card-title">ChatGPT account</h2><p>Karva runs on your own ChatGPT plan.</p><a className="link" href="https://chatgpt.com/#settings" target="_blank" rel="noreferrer">Manage plan and usage<ArrowUpRight /></a></div>
@@ -52,7 +55,7 @@ export function SettingsPage({ controller, updates }: { controller: WorkspaceCon
     <section className="settings-row"><div><h2 className="card-title">Updates</h2><p>New versions of Karva come from its GitHub page.</p></div><UpdateCard updates={updates} /></section>
     <section className="settings-row"><div><h2 className="card-title">Your data</h2><p>What Karva keeps and what it shares.</p></div>
       <div className="card">{[
-        { icon: LockKeyhole, title: 'Stored on this computer', text: 'Your CV and profile stay here. Only your CV text goes to ChatGPT, and only when you start an analysis.' },
+        { icon: LockKeyhole, title: 'Stored on this computer', text: 'Your CV and profile stay here. Karva sends your CV’s text to ChatGPT only when you start an analysis.' },
         { icon: Check, title: 'You approve every fact', text: 'Each profile you accept is saved as its own version.' },
         { icon: PenLine, title: 'Your old cover letter is only a style guide', text: 'Karva never takes facts about you from it.' },
       ].map(({ icon: Icon, title, text }) => <div className="note" key={title}><span className="tile"><Icon /></span><div><h3>{title}</h3><p>{text}</p></div></div>)}</div></section>

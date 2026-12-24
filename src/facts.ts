@@ -68,7 +68,7 @@ export function trackNames(track: Pick<SearchTrack, 'title' | 'titleDe'>) {
 }
 
 /** A quote that is missing from the CV. Quotes that merely occur more than once are still supported. */
-export const isUnsupported = (fact: Fact) => fact.origin === 'cv' && !fact.evidenceValid;
+export const isUnsupported = (fact: Fact) => fact.origin !== 'confirmation' && !fact.evidenceValid;
 
 /** Where the user really is in setup, so no step is ticked before its work is done. */
 export function setupProgress({ document, draft, accepted }: Pick<Workspace, 'document' | 'draft' | 'accepted'>) {

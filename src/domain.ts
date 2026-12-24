@@ -46,7 +46,7 @@ export type AnalysisRun = {
   stage: 'reading' | 'analyzing' | 'checking' | 'ready'; model: string; createdAt: string;
   events: { at: string; message: string }[]; error?: string;
 };
-export type Connection = { connected: boolean; email?: string; model?: string; expiresAt?: number; analysesThisWeek?: number };
+export type Connection = { connected: boolean; signIns: number; email?: string; model?: string; expiresAt?: number; analysesThisWeek?: number };
 export type Workspace = {
   document?: CvDocument; draft?: Profile; accepted?: Profile; run?: AnalysisRun;
   connection: Connection; suppliedCvAvailable: boolean; evidencePages?: Record<string, number>;

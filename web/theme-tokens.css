@@ -73,6 +73,11 @@
   --track-row: 52px;
   --tag-height: 26px;
   --touch-size: 44px;
+  --row-actions: 192px;
+  --tag-input-min: 120px;
+  --dropzone-height: 160px;
+  --loading-height: 240px;
+  --backdrop: rgb(14 23 28 / 55%);
   --fact-label-width: 112px;
   --menu-min-width: 226px;
   --menu-max-width: 330px;

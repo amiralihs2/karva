@@ -78,7 +78,8 @@ export class WorkspaceDatabase {
       if (profile.facts.some(fact => fact.status === 'pending')) throw new AppError(400, 'Review or exclude every fact before accepting your profile.');
       if (!profile.facts.some(fact => fact.status === 'accepted')) throw new AppError(400, 'Keep at least one verified fact.');
       this.db.prepare('INSERT INTO profile_versions (profile_id, payload, accepted_at) VALUES (?, ?, ?)').run(profile.id, JSON.stringify(profile), new Date().toISOString());
-      this.setState('accepted', profile);
+      // The draft is the only source of search tracks; an accepted copy would go stale with the next track edit.
+      this.setState('accepted', { ...profile, tracks: [] });
       this.db.exec('COMMIT');
       return profile;
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }

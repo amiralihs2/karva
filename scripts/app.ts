@@ -1,6 +1,6 @@
 import { open, readFile, readdir, stat, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createWorkspaceApp } from '../src/server.ts';
 import { Updater, type RestartKind } from '../src/update.ts';
 import type { WorkspaceService } from '../src/workspace.ts';
@@ -16,8 +16,10 @@ const openInBrowser = (url: string) => {
 };
 try {
   const old = JSON.parse(await readFile(lockPath, 'utf8')) as { pid: number };
-  if (processAlive(old.pid)) {
-    // A second launch reopens the running workspace. A reused pid whose server does not answer is a stale lock.
+  // The pid may have been reused by an unrelated program, which makes the lock stale.
+  const isKarva = () => { try { return process.platform === 'win32' || execFileSync('ps', ['-p', String(old.pid), '-o', 'command='], { encoding: 'utf8' }).includes('scripts/app.ts'); } catch { return false; } };
+  // A second launch reopens the running workspace, waiting for it when it is still starting or building.
+  for (let attempt = 0; processAlive(old.pid) && isKarva(); attempt++) {
     const launch = JSON.parse(await readFile(join(dir, 'workspace-launch.json'), 'utf8').catch(() => '{}')) as { url?: string; origin?: string; pid?: number };
     const answering = launch.url && launch.origin && launch.pid === old.pid
       && await fetch(launch.origin, { signal: AbortSignal.timeout(1500) }).then(() => true, () => false);
@@ -26,6 +28,8 @@ try {
       openInBrowser(launch.url!);
       process.exit(0);
     }
+    if (attempt >= 120) throw new Error('Karva is already open but isn’t answering. Quit it, then try again.');
+    await new Promise(done => setTimeout(done, 250));
   }
   await unlink(lockPath);
 } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
@@ -45,7 +49,11 @@ let closing: Promise<void> | undefined;
 // Quitting during an update waits for it: stopping halfway would leave a broken version behind.
 const shutdown = () => closing ??= (async () => {
   try { await app?.close(); }
-  finally { await lock.close(); await unlink(lockPath).catch(() => {}); }
+  finally {
+    await lock.close();
+    const owner = JSON.parse(await readFile(lockPath, 'utf8').catch(() => '{}')) as { pid?: number };
+    if (owner.pid === process.pid) await unlink(lockPath).catch(() => {});
+  }
 })();
 let quitting = false;
 /** Karva.app restarts its server on 75 and reopens itself on 76. Started from a terminal, Karva replaces itself. */

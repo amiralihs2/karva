@@ -18,8 +18,14 @@ export function Steps({ workspace, current }: { workspace: Workspace; current: '
   </li>)}</ol></nav>;
 }
 
-export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+/** Moves focus to an element after the next paint, for actions that remove the button that was pressed. */
+export const focusSoon = (id: string) => { window.setTimeout(() => document.getElementById(id)?.focus(), 0); };
+
+export function Dialog({ title, error, onClose, children }: { title: string; error?: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => { const dialog = ref.current; dialog?.showModal(); dialog?.querySelector<HTMLElement>('textarea, input, select')?.focus(); return () => dialog?.close(); }, []);
-  return <dialog ref={ref} className="dialog" aria-labelledby="dialog-title" onCancel={onClose} onClick={event => { if (event.target === event.currentTarget) onClose(); }}><header><h2 id="dialog-title" className="card-title">{title}</h2><button type="button" className="icon-button" aria-label="Close dialog" onClick={onClose}><X /></button></header>{children}</dialog>;
+  const pressedBackdrop = useRef(false);
+  useEffect(() => { const dialog = ref.current; const opener = document.activeElement; dialog?.showModal(); dialog?.querySelector<HTMLElement>('textarea, input, select')?.focus(); return () => { dialog?.close(); if (opener instanceof HTMLElement && opener.isConnected) opener.focus(); }; }, []);
+  return <dialog ref={ref} className="dialog" aria-labelledby="dialog-title" onCancel={onClose} onMouseDown={event => { pressedBackdrop.current = event.target === event.currentTarget; }}
+    // Selecting text and letting go outside the dialog also ends as a click on the backdrop.
+    onClick={event => { if (pressedBackdrop.current && event.target === event.currentTarget) onClose(); }}><header><h2 id="dialog-title" className="card-title">{title}</h2><button type="button" className="icon-button" aria-label="Close dialog" onClick={onClose}><X /></button></header>{error ? <Notice tone="error">{error}</Notice> : null}{children}</dialog>;
 }

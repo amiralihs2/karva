@@ -53,7 +53,7 @@ export function Shell({ page, updateReady, connection, busy, onDisconnect, child
           {navigationLinks()}
         </nav>
         <div className="topbar-tools">
-          {updateReady ? <a className="button secondary small" href="#/settings"><Download />Update</a> : null}
+          {updateReady ? <a className="button secondary small update-link" href="#/settings" aria-label="Install update"><Download /><span>Update</span></a> : null}
           {themeButton}
           <details ref={account} className="menu" onBlur={event => {
             if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;

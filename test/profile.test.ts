@@ -179,4 +179,20 @@ test('setup steps are done only when their work is done, and track edits keep th
   assert.deepEqual(setupProgress({ document, draft: approved, accepted }), { imported: true, pending: 0, reviewed: true, profileAccepted: true, draftTracks: 0, tracksReady: true });
   assert.equal(setupProgress({ document, draft: { ...approved, facts: approved.facts.map(fact => ({ ...fact, value: 'Changed' })) }, accepted }).profileAccepted, false);
   assert.deepEqual(draft.facts.map(isUnsupported), [false, false, false, true]);
+  assert.equal(isUnsupported({ ...draft.facts[3], origin: 'user' }), true);
+});
+test('confirming one fact leaves untouched model claims marked as unsupported; accepted versions carry no stale tracks', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'job-trim-test-'));
+  const service = new WorkspaceService(dir);
+  try {
+    const document = await service.importCv(await readFile(fixturePath), 'sample.docx');
+    const profile = buildProfile({ ...extracted, facts: extracted.facts.map(fact => ({ ...fact, value: `${fact.value} ` })) }, document);
+    service.database.saveDraft(profile);
+    const saved = service.updateDraft({ ...profile, facts: profile.facts.map((fact, index) => index ? fact : { ...fact, status: 'accepted' }) });
+    assert.deepEqual(saved.facts.map(fact => fact.origin), ['cv', 'cv', 'cv', 'cv']); assert.equal(isUnsupported(saved.facts[3]), true);
+    const reviewed = service.updateDraft({ ...saved, facts: saved.facts.map(fact => ({ ...fact, status: 'accepted' })) });
+    service.database.acceptDraft(reviewed.id, reviewed.revision);
+    assert.deepEqual(service.database.accepted()?.tracks, []);
+    assert.equal(setupProgress(await service.snapshot()).profileAccepted, true);
+  } finally { await service.close(); await rm(dir, { recursive: true }); }
 });

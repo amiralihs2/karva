@@ -62,7 +62,7 @@ export async function createWorkspaceApp(options: { dir: string; port?: number; 
         catch { if (secureEqual(url.searchParams.get('state') ?? '', auth.attempt.state)) auth.consumed = true; authResult(response, false); return; }
         auth.consumed = true;
         authorizationCompleting = true;
-        try { await completeAuthorization(url, auth.attempt, dir); }
+        try { await completeAuthorization(url, auth.attempt, dir); service.signIns++; }
         catch { authResult(response, false); return; }
         finally { authorizationCompleting = false; }
         response.setHeader('set-cookie', `job_workspace=${sessionSecret}; HttpOnly; SameSite=Strict; Path=/`);

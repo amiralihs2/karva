@@ -23,6 +23,8 @@ export class WorkspaceService {
   readonly database: WorkspaceDatabase;
   private active?: { run: AnalysisRun; controller: AbortController; done: Promise<void> };
   readonly store: CredentialStore;
+  /** Completed sign-ins since start; lets the interface tell a new sign-in from a routine token refresh. */
+  signIns = 0;
   constructor(readonly dir: string, private analyze = extractProfile) {
     this.database = new WorkspaceDatabase(dir);
     this.store = new CredentialStore(dir);
@@ -42,7 +44,7 @@ export class WorkspaceService {
     }
     return {
       document, draft, accepted: this.database.accepted(), run: this.database.latestRun(), evidencePages,
-      connection: { connected: !!credentials, ...(credentials ? { email: credentials.email, model: credentials.model, expiresAt: credentials.expires_at, analysesThisWeek: this.database.analysesThisWeek() } : {}) },
+      connection: { connected: !!credentials, signIns: this.signIns, ...(credentials ? { email: credentials.email, model: credentials.model, expiresAt: credentials.expires_at, analysesThisWeek: this.database.analysesThisWeek() } : {}) },
       suppliedCvAvailable: !!(await suppliedCv(this.dir)),
     };
   }
@@ -119,7 +121,8 @@ export class WorkspaceService {
       const change = changes.facts.find(item => item.id === fact.id);
       if (!change) throw new AppError(400, 'A fact is missing from this review.');
       // An edited value replaces the model's structured fields, which would otherwise describe the old value.
-      if (fact.value === change.value) return { ...fact, status: change.status };
+      // Incoming values are trimmed, so stored whitespace alone must not turn a model claim into a user edit.
+      if (fact.value.trim() === change.value) return { ...fact, status: change.status };
       // An answer stays the user's own statement; its new wording is also its evidence.
       if (fact.category === 'answer') return { ...fact, value: change.value, evidence: change.value, status: change.status };
       return { ...fact, value: change.value, status: change.status, origin: 'user' as const, fields: undefined };

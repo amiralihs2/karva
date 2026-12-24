@@ -2,7 +2,7 @@ import { Activity, ArrowRight, Check, ChevronRight, FileText, Sparkles } from 'l
 import type { Profile, Workspace } from '../../src/domain.ts';
 import { setupProgress, sharedTrackFilters, trackFilters, trackNames } from '../../src/facts.ts';
 import { FactReview } from '../components/FactReview.tsx';
-import { Notice, PageIntro } from '../components/Primitives.tsx';
+import { focusSoon, Notice, PageIntro } from '../components/Primitives.tsx';
 import { TrackBadge } from '../components/TrackBadge.tsx';
 import type { WorkspaceController } from '../useWorkspace.ts';
 
@@ -17,14 +17,14 @@ function SearchTracks({ controller, draft }: { controller: WorkspaceController; 
   const disabled = controller.busy || controller.running;
   const approve = (id?: string) => {
     if (!draft) return;
-    void controller.saveProfile({ ...draft, tracks: tracks.map(track => track.enabled && (!id || track.id === id) ? { ...track, approved: true } : track) });
+    void controller.saveProfile({ ...draft, tracks: tracks.map(track => track.enabled && (!id || track.id === id) ? { ...track, approved: true } : track) }).then(saved => { if (saved) focusSoon(id ? `track-${id}` : 'home-tracks-title'); });
   };
   return <section className="card" aria-labelledby="home-tracks-title">
     <header className="card-head">
-      <div><h2 className="card-title" id="home-tracks-title">Search tracks</h2>{shared ? <p>{shared}</p> : null}</div>
+      <div><h2 className="card-title" id="home-tracks-title" tabIndex={-1}>Search tracks</h2>{shared ? <p>{shared}</p> : null}</div>
       {drafts.length > 1 ? <button className="button secondary small" onClick={() => approve()} disabled={disabled}>Approve all</button> : null}
     </header>
-    {tracks.length ? <ul className="rows">{tracks.map(track => { const { name, german } = trackNames(track); return <li key={track.id} className="track-item"><div className="track-row">
+    {tracks.length ? <ul className="rows">{tracks.map(track => { const { name, german } = trackNames(track); return <li key={track.id} id={`track-${track.id}`} tabIndex={-1} className="track-item"><div className="track-row">
       <strong>{name}</strong><span lang="de">{german}</span><TrackBadge track={track} />
       {track.enabled && !track.approved ? <button className="icon-button" title="Approve track" aria-label={`Approve ${name}`} disabled={disabled} onClick={() => approve(track.id)}><Check /></button> : <span />}
       {shared ? null : <p className="filters">{trackFilters(track)}</p>}</div></li>; })}</ul> : <p className="card-empty">{draft ? 'No search tracks yet. Add one to shape your search.' : 'Search tracks appear after Karva analyses your CV.'}</p>}
@@ -49,7 +49,7 @@ function RecentActivity({ workspace }: { workspace: Workspace }) {
     <header className="card-head"><h2 className="card-title" id="home-activity-title">Activity</h2>
       {activityDay ? <span className="caption">{activityDay}</span> : null}
     </header>
-    {events.length ? <ol className="activity">{events.map(({ at, message, icon: Icon }) => <li key={`${at}-${message}`}><span className="tile"><Icon /></span><span>{message}</span><time dateTime={at}>{activityDay ? '' : `${dayFormat.format(new Date(at))} · `}{timeFormat.format(new Date(at))}</time></li>)}</ol>
+    {events.length ? <ol className={`activity ${activityDay ? '' : 'several-days'}`}>{events.map(({ at, message, icon: Icon }) => <li key={`${at}-${message}`}><span className="tile"><Icon /></span><span>{message}</span><time dateTime={at}>{activityDay ? '' : `${dayFormat.format(new Date(at))} · `}{timeFormat.format(new Date(at))}</time></li>)}</ol>
       : <p className="card-empty">Nothing yet. Activity appears when Karva works for you.</p>}
   </section>;
 }

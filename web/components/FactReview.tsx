@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ArrowRight, Check } from 'lucide-react';
 import type { CvDocument, Fact, Profile } from '../../src/domain.ts';
-import { findEvidence } from '../../src/evidence.ts';
+import { containsQuote, findEvidence } from '../../src/evidence.ts';
 import { factFields, isUnsupported, quoteSegments, setupProgress } from '../../src/facts.ts';
 import { api } from '../api.ts';
 import type { WorkspaceController } from '../useWorkspace.ts';
@@ -36,10 +36,10 @@ function SourceDialog({ document, fact, page, onClose }: { document: CvDocument;
   </Dialog>;
 }
 
-export function EditFact({ fact, onClose, onSave, busy }: { fact: Fact; onClose: () => void; onSave: (value: string) => Promise<void>; busy: boolean }) {
+export function EditFact({ fact, error, onClose, onSave, busy }: { fact: Fact; error?: string; onClose: () => void; onSave: (value: string) => Promise<void>; busy: boolean }) {
   const [value, setValue] = useState(fact.value);
-  return <Dialog title={`Edit ${fact.label}`} onClose={onClose}><form onSubmit={event => { event.preventDefault(); void onSave(value.trim()); }}>
-    <div className="field"><label htmlFor="fact-value">Correct value</label><textarea id="fact-value" value={value} onChange={event => setValue(event.target.value)} maxLength={600} rows={4} autoFocus required /></div>
+  return <Dialog title={`Edit ${fact.label}`} error={error} onClose={onClose}><form onSubmit={event => { event.preventDefault(); void onSave(value.trim()); }}>
+    <div className="field"><label htmlFor="fact-value">Correct value</label><textarea id="fact-value" value={value} onChange={event => setValue(event.target.value)} maxLength={600} rows={4} required /></div>
     <p className="helper">Saving confirms this value as your own.{fact.category === 'answer' ? '' : ' The original CV text stays available.'}</p>
     <div className="actions"><button className="button secondary" type="button" onClick={onClose}>Cancel</button><button className="button primary" disabled={busy || !value.trim()}>Save and confirm</button></div>
   </form></Dialog>;
@@ -57,8 +57,11 @@ export function FactReview({ controller, draft, document, children }: { controll
   const complete = reviewed === draft.facts.length;
   const fact = draft.facts.find(item => item.category === category && !isReviewed(item) && !skipped.includes(item.id));
   const nextPending = draft.facts.find(item => !isReviewed(item) && !skipped.includes(item.id));
+  const skippedHere = draft.facts.some(item => item.category === category && !isReviewed(item));
+  const firstSkipped = draft.facts.find(item => item.category !== category && !isReviewed(item));
   const page = fact && controller.workspace?.evidencePages?.[fact.id];
-  const confirmation = fact?.origin === 'confirmation';
+  // An edited confirmation still quotes the user, never the CV.
+  const confirmation = !!fact && (fact.origin === 'confirmation' || (fact.evidenceValid && !containsQuote(document.text, fact.evidence)));
   const unsupported = !!fact && isUnsupported(fact);
   const { profileAccepted, tracksReady } = setupProgress(controller.workspace!);
   const quote = fact && !confirmation ? findEvidence(document.text, fact.evidence) : undefined;
@@ -84,11 +87,13 @@ export function FactReview({ controller, draft, document, children }: { controll
     }
     if (keyboard) card.current?.focus();
   };
+  const openEditor = (selected: Fact) => { controller.setError(''); setEditing(selected); };
   const skip = (selected: Fact, keyboard: boolean) => {
     setAnimateNext(!keyboard);
     const remaining = draft.facts.filter(item => !isReviewed(item) && item.id !== selected.id && !skipped.includes(item.id));
     setSkipped([...skipped, selected.id]);
     if (!remaining.some(item => item.category === category) && remaining[0]) setCategory(remaining[0].category);
+    if (keyboard) card.current?.focus();
   };
   const handleKeys = (event: KeyboardEvent<HTMLElement>) => {
     if (event.target !== event.currentTarget || !fact || disabled || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -97,14 +102,14 @@ export function FactReview({ controller, draft, document, children }: { controll
     event.preventDefault();
     if (key === 'enter') void update(fact, fact.value, true);
     if (key === 'x') void update(fact, fact.value, true, 'excluded');
-    if (key === 'e') { setAnimateNext(false); setEditing(fact); }
+    if (key === 'e') { setAnimateNext(false); openEditor(fact); }
     if (key === 'arrowright') skip(fact, true);
   };
 
   const accept = () => controller.perform(() => api('/profile/accept', { method: 'POST', body: { id: draft.id, revision: draft.revision } }));
   const tabs = categories.filter(([id]) => draft.facts.some(item => item.category === id));
 
-  return <section className="card" ref={card} tabIndex={complete ? undefined : 0} onKeyDown={handleKeys} aria-labelledby="review-title">
+  return <section className="card" ref={card} tabIndex={complete ? -1 : 0} onKeyDown={handleKeys} aria-labelledby="review-title">
     <header className="card-head">
       <div><h2 id="review-title" className="card-title">{profileAccepted ? 'Profile accepted' : complete ? 'All facts checked' : 'Finish your profile'}</h2>
         <p>{profileAccepted ? 'Only the facts you confirmed can be used in applications.' : complete ? 'Accept this version so Karva can use it for applications.' : 'Check each fact Karva took from your CV.'}</p></div>
@@ -136,20 +141,21 @@ export function FactReview({ controller, draft, document, children }: { controll
         </div>
         <div className="card-foot actions">
           <button className={`button ${unsupported ? 'secondary' : 'primary'}`} disabled={disabled} onClick={event => { void update(fact, fact.value, event.detail === 0); }}>{unsupported ? 'It’s true, confirm' : 'Confirm'} <kbd>Enter</kbd></button>
-          <button className="button secondary" disabled={disabled} onClick={event => { setAnimateNext(event.detail !== 0); setEditing(fact); }}>Edit <kbd>E</kbd></button>
+          <button className="button secondary" disabled={disabled} onClick={event => { setAnimateNext(event.detail !== 0); openEditor(fact); }}>Edit <kbd>E</kbd></button>
           <button className="button secondary" disabled={disabled} onClick={event => { void update(fact, fact.value, event.detail === 0, 'excluded'); }}>Exclude <kbd>X</kbd></button>
           <button className="button ghost" disabled={disabled} onClick={event => skip(fact, event.detail === 0)}>Skip <kbd>→</kbd></button>
           {children}
         </div>
-      </> : <div className="card-foot actions"><p>{nextPending ? 'You’re caught up in this category.' : 'You skipped the remaining facts for now.'}</p>
-        {nextPending ? <button className="button secondary" onClick={() => setCategory(nextPending.category)}>Continue with next fact</button> : <button className="button secondary" onClick={() => { setSkipped([]); const first = draft.facts.find(item => !isReviewed(item)); if (first) setCategory(first.category); }}>Go back to skipped facts</button>}
+      </> : <div className="card-foot actions"><p>{skippedHere ? 'You skipped the remaining facts here.' : 'Everything here is checked.'}</p>
+        {skippedHere ? <button className="button secondary" onClick={() => { setSkipped(skipped.filter(id => !draft.facts.some(item => item.id === id && item.category === category))); card.current?.focus(); }}>Go back to skipped facts</button> : null}
+        {nextPending ?? firstSkipped ? <button className={skippedHere ? 'button ghost' : 'button secondary'} onClick={() => { const next = nextPending ?? firstSkipped!; setSkipped(skipped.filter(id => id !== next.id)); setCategory(next.category); card.current?.focus(); }}>Continue with next fact</button> : null}
         {children}</div>}
     </> : <div className="card-foot actions">
       {profileAccepted ? <a className={`button ${tracksReady ? 'secondary' : 'primary'}`} href="#/tracks">Go to search tracks <ArrowRight /></a>
         : <button className="button primary" disabled={disabled || !draft.facts.some(item => item.status === 'accepted')} onClick={() => { void accept(); }}><Check />Accept profile</button>}
       {!draft.facts.some(item => item.status === 'accepted') ? <p className="helper">Keep at least one fact to accept your profile.</p> : null}
       {children}</div>}
-    {editing ? <EditFact fact={editing} onClose={() => setEditing(undefined)} busy={disabled} onSave={value => update(editing, value, !animateNext)} /> : null}
+    {editing ? <EditFact fact={editing} error={controller.error} onClose={() => setEditing(undefined)} busy={disabled} onSave={value => update(editing, value, !animateNext)} /> : null}
     {source ? <SourceDialog document={document} fact={source} page={controller.workspace?.evidencePages?.[source.id]} onClose={() => setSource(undefined)} /> : null}
   </section>;
 }

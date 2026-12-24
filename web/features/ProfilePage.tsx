@@ -6,7 +6,7 @@ import type { WorkspaceController } from '../useWorkspace.ts';
 import { api } from '../api.ts';
 import { AiTrail } from '../components/AiTrail.tsx';
 import { categories, EditFact, FactReview } from '../components/FactReview.tsx';
-import { Notice, PageIntro, Steps } from '../components/Primitives.tsx';
+import { focusSoon, Notice, PageIntro, Steps } from '../components/Primitives.tsx';
 
 function ImportCv({ controller, onBack, onAnalysisStarted }: { controller: WorkspaceController; onBack?: () => void; onAnalysisStarted: () => void }) {
   const { workspace, busy, running, perform, setError } = controller;
@@ -45,12 +45,14 @@ function ImportCv({ controller, onBack, onAnalysisStarted }: { controller: Works
 function Questions({ controller, draft }: { controller: WorkspaceController; draft: Profile }) {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const disabled = controller.busy || controller.running;
-  const send = (question: string, answer: string) => { void controller.perform(() => api('/profile/answer', { method: 'POST', body: { id: draft.id, revision: draft.revision, question, answer } })); };
+  const send = async (question: string, answer: string) => {
+    if (await controller.perform(() => api('/profile/answer', { method: 'POST', body: { id: draft.id, revision: draft.revision, question, answer } }))) focusSoon(draft.questions.length > 1 ? 'question-0' : 'facts-title');
+  };
   return <section className="card" aria-labelledby="questions-title"><header className="card-head"><div><h2 id="questions-title" className="card-title">Karva has {draft.questions.length === 1 ? 'a question' : `${draft.questions.length} questions`}</h2><p>Optional. Your answers are saved as facts you confirmed yourself.</p></div></header>
-    <ul className="rows">{draft.questions.map((question, index) => <li key={question}><form className="question" onSubmit={event => { event.preventDefault(); send(question, (answers[question] ?? '').trim()); }}>
+    <ul className="rows">{draft.questions.map((question, index) => <li key={question}><form className="question" onSubmit={event => { event.preventDefault(); void send(question, (answers[question] ?? '').trim()); }}>
       <label htmlFor={`question-${index}`}>{question}</label>
       <textarea id={`question-${index}`} rows={2} maxLength={600} value={answers[question] ?? ''} placeholder="Your answer" onChange={event => setAnswers({ ...answers, [question]: event.target.value })} />
-      <div className="actions"><button className="button secondary small" disabled={disabled || !answers[question]?.trim()}>Save answer</button><button type="button" className="button ghost small" disabled={disabled} onClick={() => send(question, '')}>Dismiss</button></div>
+      <div className="actions"><button className="button secondary small" disabled={disabled || !answers[question]?.trim()}>Save answer</button><button type="button" className="button ghost small" disabled={disabled} onClick={() => { void send(question, ''); }}>Dismiss</button></div>
     </form></li>)}</ul>
   </section>;
 }
@@ -65,21 +67,25 @@ function AllFacts({ controller, draft }: { controller: WorkspaceController; draf
   const [filter, setFilter] = useState('all');
   const [editing, setEditing] = useState<Fact>();
   const disabled = controller.busy || controller.running;
-  const update = (fact: Fact, change: Partial<Pick<Fact, 'value' | 'status'>>) => controller.saveProfile({ ...draft, facts: draft.facts.map(item => item.id === fact.id ? { ...item, ...change } : item) });
+  const update = async (fact: Fact, change: Partial<Pick<Fact, 'value' | 'status'>>) => {
+    const saved = await controller.saveProfile({ ...draft, facts: draft.facts.map(item => item.id === fact.id ? { ...item, ...change } : item) });
+    if (saved) focusSoon(`fact-${fact.id}`);
+    return saved;
+  };
   const shown = draft.facts.filter(fact => filter === 'all' || fact.category === filter);
-  return <section className="card" aria-labelledby="facts-title"><header className="card-head"><div><h2 id="facts-title" className="card-title">All facts</h2><p>Change your mind here at any time.</p></div></header>
+  return <section className="card" aria-labelledby="facts-title"><header className="card-head"><div><h2 id="facts-title" className="card-title" tabIndex={-1}>All facts</h2><p>Change your mind here at any time.</p></div></header>
     <div className="tabs" role="group" aria-label="Filter facts">{[['all', 'All'], ...categories].map(([id, label]) => {
       const count = draft.facts.filter(fact => id === 'all' || fact.category === id).length;
       return count ? <button key={id} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}<span>{count}</span></button> : null;
     })}</div>
-    <ul className="rows">{shown.map(fact => <li key={fact.id} className={`fact-item ${fact.status}`}>
+    <ul className="rows">{shown.map(fact => <li key={fact.id} id={`fact-${fact.id}`} tabIndex={-1} className={`fact-item ${fact.status}`}>
       <strong>{fact.label}</strong><span>{factFields(fact, draft.facts).map(field => field.value).join(' · ')}</span><FactBadge fact={fact} />
       <div className="row-actions">{fact.status === 'pending' ? null : <button className="button ghost small" disabled={disabled} onClick={() => { void update(fact, { status: 'pending' }); }} aria-label={`Check ${fact.label} again`}><RotateCcw />Undo</button>}
-        <button className="button ghost small" disabled={disabled} onClick={() => setEditing(fact)} aria-label={`Edit ${fact.label}`}>Edit</button>
+        <button className="button ghost small" disabled={disabled} onClick={() => { controller.setError(''); setEditing(fact); }} aria-label={`Edit ${fact.label}`}>Edit</button>
         {fact.status === 'accepted' ? null : <button className="icon-button" disabled={disabled} onClick={() => { void update(fact, { status: 'accepted' }); }} title="Confirm" aria-label={`Confirm ${fact.label}`}><Check /></button>}
         {fact.status === 'excluded' ? null : <button className="icon-button" disabled={disabled} onClick={() => { void update(fact, { status: 'excluded' }); }} title="Exclude" aria-label={`Exclude ${fact.label}`}><X /></button>}</div>
     </li>)}</ul>
-    {editing ? <EditFact fact={editing} busy={disabled} onClose={() => setEditing(undefined)} onSave={async value => { if (await update(editing, { value, status: 'accepted' })) setEditing(undefined); }} /> : null}
+    {editing ? <EditFact fact={editing} error={controller.error} busy={disabled} onClose={() => setEditing(undefined)} onSave={async value => { if (await update(editing, { value, status: 'accepted' })) setEditing(undefined); }} /> : null}
   </section>;
 }
 

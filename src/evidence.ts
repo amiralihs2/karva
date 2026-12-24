@@ -1,3 +1,6 @@
+const normalize = (text: string) => text.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+export const containsQuote = (text: string, quote: string) => normalize(text).includes(normalize(quote));
+
 export function findEvidence(text: string, quote: string) {
   const words = quote.trim().split(/\s+/);
   if (!words[0]) return;
