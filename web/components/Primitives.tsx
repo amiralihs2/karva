@@ -25,7 +25,10 @@ export function Dialog({ title, error, onClose, children }: { title: string; err
   const ref = useRef<HTMLDialogElement>(null);
   const pressedBackdrop = useRef(false);
   useEffect(() => { const dialog = ref.current; const opener = document.activeElement; dialog?.showModal(); dialog?.querySelector<HTMLElement>('textarea, input, select')?.focus(); return () => { dialog?.close(); if (opener instanceof HTMLElement && opener.isConnected) opener.focus(); }; }, []);
-  return <dialog ref={ref} className="dialog" aria-labelledby="dialog-title" onCancel={onClose} onMouseDown={event => { pressedBackdrop.current = event.target === event.currentTarget; }}
+  return <dialog ref={ref} className="dialog" aria-labelledby="dialog-title" onCancel={onClose} onMouseDown={event => {
+      const box = event.currentTarget.getBoundingClientRect();
+      pressedBackdrop.current = event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom;
+    }}
     // Selecting text and letting go outside the dialog also ends as a click on the backdrop.
     onClick={event => { if (pressedBackdrop.current && event.target === event.currentTarget) onClose(); }}><header><h2 id="dialog-title" className="card-title">{title}</h2><button type="button" className="icon-button" aria-label="Close dialog" onClick={onClose}><X /></button></header>{error ? <Notice tone="error">{error}</Notice> : null}{children}</dialog>;
 }

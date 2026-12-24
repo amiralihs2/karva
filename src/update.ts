@@ -1,10 +1,10 @@
 import { execFile, spawn } from 'node:child_process';
-import { access, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { AppError, type UpdateStatus } from './domain.ts';
 
-type Run = (command: string, args: string[], options?: { timeout?: number; env?: NodeJS.ProcessEnv }) => Promise<string>;
+type Run = (command: string, args: string[], options?: { timeout?: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal }) => Promise<string>;
 export type RestartKind = 'server' | 'app';
 type Options = { repository: string; branch?: string; appPath?: string; run?: Run; trial?: () => Promise<void>; backup: () => void; restart: (kind: RestartKind) => void };
 const exists = (path: string) => access(path).then(() => true, () => false);
@@ -19,27 +19,40 @@ export class Updater {
   private status: UpdateStatus = { state: 'checking', changes: [] };
   private work?: Promise<unknown>;
   private timer?: NodeJS.Timeout;
+  private checking = new AbortController();
+  /** Set when undoing failed; no later check may hide that. */
+  private broken = false;
   private readonly run: Run;
   private readonly branch: string;
   constructor(private readonly options: Options) {
     this.branch = options.branch ?? 'main';
     this.run = options.run ?? ((command, args, extra) => new Promise((resolve, reject) => {
-      execFile(command, args, { cwd: options.repository, timeout: extra?.timeout ?? minutes, maxBuffer: 20_000_000, env: { ...environment(), ...extra?.env } },
+      execFile(command, args, { cwd: options.repository, timeout: extra?.timeout ?? minutes, maxBuffer: 20_000_000, signal: extra?.signal, env: { ...environment(), ...extra?.env } },
         (error, stdout, stderr) => error ? reject(Object.assign(error, { stderr })) : resolve(stdout.trim()));
     }));
   }
   snapshot() { return this.status; }
   get installing() { return this.status.state === 'installing' || this.status.state === 'restarting'; }
-  /** Checks once now and then daily while Karva runs. */
+  /** Checks now and then daily while Karva runs; retries sooner when GitHub could not be reached. */
   start() {
-    void this.check();
-    this.timer = setInterval(() => { void this.check(); }, 24 * 60 * minutes);
-    this.timer.unref();
+    void this.check().then(status => {
+      if (this.checking.signal.aborted) return;
+      this.timer = setTimeout(() => this.start(), status.reachable === false ? 10 * minutes : 24 * 60 * minutes);
+      this.timer.unref();
+    });
   }
-  async stop() { clearInterval(this.timer); await this.work; }
+  /** Quitting waits for an installation, never for a check. */
+  async stop() { clearTimeout(this.timer); if (!this.installing) this.checking.abort(); await this.work; }
   check() {
-    if (!this.work) this.work = this.inspect().then(status => { this.status = status; }).finally(() => { this.work = undefined; });
+    if (this.broken) return Promise.resolve(this.status);
+    if (!this.work) this.work = this.inspect().catch((): UpdateStatus => this.unreachable()).then(status => { this.status = status; }).finally(() => { this.work = undefined; });
     return this.work.then(() => this.status);
+  }
+  private unreachable(current = this.status.current): UpdateStatus {
+    const message = 'Karva couldn’t reach GitHub. Check your internet connection and try again.';
+    // An update that was already found can still be offered; only the check failed.
+    if (this.status.state === 'available') return { ...this.status, reachable: false, detail: undefined, message };
+    return { state: 'unreachable', current, changes: [], checkedAt: new Date().toISOString(), reachable: false, message };
   }
   /** Starts installing exactly the commit the user was shown. */
   install(commit: string) {
@@ -47,7 +60,7 @@ export class Updater {
     if (this.status.state !== 'available' || this.status.latest?.commit !== commit) throw new AppError(409, 'This update changed. Check for updates again.');
     this.work = this.apply(this.status, commit).finally(() => { this.work = undefined; });
   }
-  private git(...args: string[]) { return this.run('git', args); }
+  private git(...args: string[]) { return this.run('git', args, { signal: this.checking.signal }); }
   private async describe(ref: string) {
     const [commit, date] = (await this.git('log', '-1', '--format=%H%x09%cI', ref)).split('\t');
     return { commit, date };
@@ -63,7 +76,7 @@ export class Updater {
     const branch = await this.git('symbolic-ref', '--quiet', '--short', 'HEAD').catch(() => '');
     if (branch !== this.branch) return blocked(`This is a test copy (${branch || 'no branch'}). Updates only work in the main copy.`);
     try { await this.git('fetch', '--quiet', 'origin', `+refs/heads/${this.branch}:refs/remotes/origin/${this.branch}`); }
-    catch { return { state: 'failed', current, changes: [], checkedAt, message: 'Karva couldn’t reach GitHub. Check your internet connection and try again.' }; }
+    catch { return this.unreachable(current); }
     const remote = `refs/remotes/origin/${this.branch}`;
     const [ahead, behind] = (await this.git('rev-list', '--left-right', '--count', `HEAD...${remote}`)).split(/\s+/).map(Number);
     if (!behind) return { state: 'current', current, changes: [], checkedAt };
@@ -76,51 +89,51 @@ export class Updater {
     const { repository, appPath } = this.options;
     const previous = from.current!.commit;
     const stage = (step: UpdateStatus['step']) => { this.status = { ...from, state: 'installing', step, message: undefined, detail: undefined }; };
-    const held: string[] = [];
     // Finished folders are moved aside, not rebuilt, so undoing needs no network and cannot fail halfway.
     const hold = async (name: string) => {
       const path = join(repository, name);
-      await rm(`${path}.previous`, { recursive: true, force: true });
-      if (await exists(path)) { await rename(path, `${path}.previous`); held.push(name); }
+      if (await exists(path)) await rename(path, `${path}.previous`);
     };
-    let merged = false;
-    let marker = '';
+    let gitDir = '';
+    let started = false;
+    let kind: RestartKind = 'server';
     try {
       stage('backup'); this.options.backup();
       stage('download');
       if (await this.git('status', '--porcelain', '--untracked-files=no') || (await this.describe('HEAD')).commit !== previous) throw new Error('The checkout changed.');
-      const changed = (await this.git('diff', '--name-only', previous, commit)).split('\n');
-      // scripts/recover-update.sh undoes the update from this file if Karva is cut off before finishing.
-      marker = join(await this.git('rev-parse', '--absolute-git-dir'), 'karva-update');
-      await writeFile(marker, `${previous}\n${process.pid}\n`);
-      await this.git('merge', '--ff-only', '--quiet', commit); merged = true;
+      const changed = (await this.git('diff', '--no-renames', '--name-only', previous, commit)).split('\n');
+      const added = (await this.git('diff', '--no-renames', '--name-only', '--diff-filter=A', previous, commit)).split('\n').filter(Boolean);
+      // Undoing removes added files, so an unrelated file with the same name must stop the update first.
+      for (const file of added) if (await exists(join(repository, file))) throw new Error(`${file} already exists in Karva’s folder.`);
+      for (const name of ['node_modules', 'dist']) await rm(join(repository, `${name}.previous`), { recursive: true, force: true });
+      gitDir = await this.git('rev-parse', '--absolute-git-dir');
+      // Undoing uses the current version of the script, not whatever the update brings along.
+      await copyFile(join(repository, 'scripts/recover-update.sh'), join(gitDir, 'karva-recover.sh'));
+      await writeFile(join(gitDir, 'karva-update'), [previous, process.pid, commit, this.branch, ''].join('\n'));
+      started = true;
+      await this.git('merge', '--ff-only', '--quiet', commit);
       if (changed.includes('package-lock.json')) { stage('packages'); await hold('node_modules'); await this.run('npm', ['ci', '--include=dev', '--no-audit', '--no-fund'], { timeout: 10 * minutes }); }
       stage('build'); await hold('dist'); await this.run('npm', ['run', 'build'], { timeout: 3 * minutes });
       stage('trial'); await (this.options.trial ?? (() => this.startOnce()))();
       const appChanged = !!appPath && changed.some(file => file.startsWith('macos/') || file === 'scripts/build-mac-app.sh');
       // The window app is a convenience on top of a working update; an old one still runs the new version.
       const appBuilt = appChanged && await this.run('zsh', ['scripts/build-mac-app.sh'], { timeout: 5 * minutes, env: { KARVA_APP_DIR: dirname(appPath) } }).then(() => true, () => false);
-      await rm(marker);
-      await Promise.all(held.map(name => rm(join(repository, `${name}.previous`), { recursive: true, force: true })));
-      this.status = { ...from, state: 'restarting', step: undefined, message: undefined };
-      this.options.restart(appBuilt ? 'app' : 'server');
+      if (appBuilt) kind = 'app';
+      await rm(join(gitDir, 'karva-update'));
     } catch (error) {
       const failedAt = this.status.step;
       const detail = String((error as { stderr?: string }).stderr || (error as Error).message).trim().slice(-600);
-      const undone = await this.undo(previous, merged, held, marker).then(() => true, () => false);
+      const undone = !started || await this.run('sh', [join(gitDir, 'karva-recover.sh'), repository], { env: { KARVA_UNDO: '1' } }).then(() => true, () => false);
+      this.broken = !undone;
       this.status = { ...from, state: undone ? 'available' : 'failed', detail, message: undone
         ? `The update didn’t work (${failedAt === 'trial' ? 'the new version didn’t start' : `it stopped while ${{ backup: 'backing up your data', download: 'downloading', packages: 'installing packages', build: 'preparing the new version', trial: '' }[failedAt ?? 'trial']}`}). Your previous version is back and nothing was lost.`
         : 'The update failed and the previous version couldn’t be fully restored. Your data is safe. Ask for help before restarting Karva.' };
+      return;
     }
-  }
-  private async undo(previous: string, merged: boolean, held: string[], marker: string) {
-    if (merged) await this.git('reset', '--keep', '--quiet', previous);
-    for (const name of held) {
-      const path = join(this.options.repository, name);
-      await rm(path, { recursive: true, force: true });
-      await rename(`${path}.previous`, path);
-    }
-    if (marker) await rm(marker, { force: true });
+    // From here the new version is in place; leftovers are harmless and the next update clears them.
+    await Promise.all(['node_modules', 'dist'].map(name => rm(join(repository, `${name}.previous`), { recursive: true, force: true }).catch(() => {})));
+    this.status = { ...from, state: 'restarting', step: undefined, message: undefined, detail: undefined };
+    this.options.restart(kind);
   }
   /** Runs the new version on an empty workspace; the user's data is never opened by untested code. */
   private async startOnce() {

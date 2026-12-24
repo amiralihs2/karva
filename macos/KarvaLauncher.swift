@@ -4,7 +4,7 @@
 import AppKit
 import WebKit
 
-final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
   private let info = Bundle.main.infoDictionary ?? [:]
   private var server: Process?
   private var workspaceURL: URL?
@@ -32,8 +32,13 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     let recovery = Process()
     recovery.executableURL = URL(fileURLWithPath: "/bin/sh")
     recovery.arguments = [repository + "/scripts/recover-update.sh"]
-    try? recovery.run()
-    recovery.waitUntilExit()
+    let problem = Pipe()
+    recovery.standardError = problem
+    if (try? recovery.run()) != nil {
+      let message = String(data: problem.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+      recovery.waitUntilExit()
+      if recovery.terminationStatus != 0 { return fail(message) }
+    }
     let process = Process()
     process.environment = ProcessInfo.processInfo.environment.merging(["KARVA_APP_PATH": Bundle.main.bundlePath]) { $1 }
     process.currentDirectoryURL = URL(fileURLWithPath: repository)
@@ -50,7 +55,9 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     process.standardError = pipe
     pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
       let data = handle.availableData
-      guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+      // At the end of output the handler would otherwise be called again and again.
+      if data.isEmpty { handle.readabilityHandler = nil; return }
+      guard let text = String(data: data, encoding: .utf8) else { return }
       DispatchQueue.main.async { self?.read(text) }
     }
     process.terminationHandler = { [weak self] finished in
@@ -106,6 +113,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     if window == nil {
       let configuration = WKWebViewConfiguration()
       configuration.websiteDataStore = .default()
+      configuration.userContentController.add(self, name: "karva")
       let web = WKWebView(frame: .zero, configuration: configuration)
       web.navigationDelegate = self
       web.uiDelegate = self
@@ -130,6 +138,11 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     }
     window?.makeKeyAndOrderFront(nil)
     NSApp.activate()
+  }
+
+  // The page reports that its server was replaced, e.g. by an update of a Karva started in Terminal.
+  func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+    if message.body as? String == "reconnect", server == nil, !quitting { startServer() }
   }
 
   private func isWorkspace(_ url: URL) -> Bool {

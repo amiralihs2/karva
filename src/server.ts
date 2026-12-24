@@ -3,7 +3,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve, extname, join } from 'node:path';
 import { z } from 'zod';
-import { AppError } from './domain.ts';
+import { AppError, type UpdateStatus } from './domain.ts';
 import { prepareDataDir } from './storage.ts';
 import { suppliedCv, suppliedCvPreview, maxCvBytes } from './documents.ts';
 import type { Updater } from './update.ts';
@@ -12,6 +12,7 @@ import { authorizationUrl, callbackCode, completeAuthorization, hostId, loadCred
 import { listModels } from './transport.ts';
 import { withCredentialLock, writeJson } from './storage.ts';
 
+const noUpdates: UpdateStatus = { state: 'blocked', changes: [], message: 'Karva installs updates when you open it from the Mac app or with “npm start”. If this is the Mac app, rebuild it once with “npm run mac:app”.' };
 const secureEqual = (a: string, b: string) => { const left = Buffer.from(a), right = Buffer.from(b); return left.length === right.length && timingSafeEqual(left, right); };
 async function jsonBody(request: IncomingMessage, limit = 200_000): Promise<unknown> {
   if (!request.headers['content-type']?.startsWith('application/json')) throw new AppError(415, 'Expected a JSON request.');
@@ -79,8 +80,8 @@ export async function createWorkspaceApp(options: { dir: string; port?: number; 
         response.writeHead(401, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><html lang="en"><meta charset="utf-8"><title>Karva · Open workspace</title><body><h1>Open your local workspace</h1><p>Use the link printed by the Karva launcher to open this private workspace.</p></body></html>'); return;
       }
       if (!['GET', 'HEAD'].includes(request.method ?? '') && request.headers.origin !== origin) throw new AppError(403, 'This action must come from the local workspace.');
-      if (url.pathname === '/api/update' && request.method === 'GET') { reply(response, 200, updater?.snapshot() ?? { state: 'blocked', changes: [], message: 'Updates are turned off here.' }); return; }
-      if (updater && url.pathname === '/api/update/check' && request.method === 'POST') { reply(response, 200, updater.installing ? updater.snapshot() : await updater.check()); return; }
+      if (url.pathname === '/api/update' && request.method === 'GET') { reply(response, 200, updater?.snapshot() ?? noUpdates); return; }
+      if (url.pathname === '/api/update/check' && request.method === 'POST') { reply(response, 200, !updater ? noUpdates : updater.installing ? updater.snapshot() : await updater.check()); return; }
       if (updater && url.pathname === '/api/update/install' && request.method === 'POST') {
         const { commit } = z.object({ commit: z.string().regex(/^[0-9a-f]{40,64}$/) }).parse(await jsonBody(request));
         if (service.analysing || authorizationCompleting) throw new AppError(409, 'Wait until Karva has finished what it’s doing, then update.');
@@ -146,7 +147,8 @@ export async function createWorkspaceApp(options: { dir: string; port?: number; 
       const path = resolve(root, `.${decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname)}`);
       if (!path.startsWith(root + '/')) throw new AppError(404, 'Page not found.');
       const types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png' };
-      try { const content = await readFile(path); response.writeHead(200, { 'content-type': types[extname(path)] ?? 'application/octet-stream' }).end(content); }
+      // While an update builds, the current interface is kept in dist.previous.
+      try { const content = await readFile(path).catch(error => updater?.installing ? readFile(resolve('dist.previous', path.slice(root.length + 1))) : Promise.reject(error)); response.writeHead(200, { 'content-type': types[extname(path)] ?? 'application/octet-stream' }).end(content); }
       catch { throw new AppError(404, 'Page not found.'); }
     } catch (error) {
       if (response.headersSent) { response.end(); return; }

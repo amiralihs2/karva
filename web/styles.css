@@ -242,7 +242,7 @@ input[type=checkbox] { width: var(--icon-size); height: var(--icon-size); margin
 /* Settings */
 .settings-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: var(--s8); align-items: start; }
 .settings-row > div:first-child > p { margin-block: var(--label-gap) var(--s2); color: var(--text-2); font-size: var(--fs-sm); }
-.settings-row > .card { padding: var(--s5) var(--s6); display: grid; gap: var(--s4); justify-items: start; }
+:is(.settings-row, .page) > .card:not(:has(> .card-head)) { padding: var(--s5) var(--s6); display: grid; gap: var(--s4); justify-items: start; }
 .settings-row > .card > * { max-width: 100%; }
 .settings-row .field { width: 100%; }
 .state { display: inline-flex; align-items: center; gap: var(--s2); font-weight: 500; overflow-wrap: anywhere; }

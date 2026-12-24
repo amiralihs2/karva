@@ -73,6 +73,11 @@ export function FactReview({ controller, draft, document, children }: { controll
   const marked = sourced.length > 1 ? sourced.map(field => field.value) : undefined;
   const quoted = fact ? fact.evidence.replace(/\s+/g, ' ').toLowerCase() : '';
   const inQuote = (value: string) => quoted.includes(value.replace(/\s+/g, ' ').toLowerCase());
+  const refocus = useRef(false);
+  // The card can take focus only after the edit dialog is gone.
+  useEffect(() => { if (!editing && refocus.current) { refocus.current = false; card.current?.focus(); } }, [editing]);
+  // A fact that was checked elsewhere is no longer skipped.
+  useEffect(() => { setSkipped(ids => { const left = ids.filter(id => draft.facts.some(item => item.id === id && !isReviewed(item))); return left.length === ids.length ? ids : left; }); }, [draft.facts]);
   // Undoing a fact on a finished profile reopens the card at that fact.
   useEffect(() => { if (!complete && nextPending) setCategory(nextPending.category); }, [complete]);
   const disabled = controller.busy || controller.running;
@@ -87,7 +92,7 @@ export function FactReview({ controller, draft, document, children }: { controll
       }
       setEditing(undefined);
     }
-    if (keyboard) card.current?.focus();
+    if (keyboard) { refocus.current = !!editing; card.current?.focus(); }
   };
   const openEditor = (selected: Fact) => { controller.setError(''); setEditing(selected); };
   const skip = (selected: Fact, keyboard: boolean) => {

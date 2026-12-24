@@ -4,6 +4,6 @@ export async function api<T>(path: string, options?: { method?: string; body?: u
     ...(options?.body !== undefined ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(options.body) } : {}),
   });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error ?? 'This action could not finish. Please try again.');
+  if (!response.ok) throw Object.assign(new Error(data.error ?? 'This action could not finish. Please try again.'), { status: response.status });
   return data as T;
 }

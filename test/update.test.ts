@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +11,7 @@ import { environment, Updater, type RestartKind } from '../src/update.ts';
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 
 /** A GitHub stand-in, a developer's copy that publishes versions, and an installed copy that updates. */
-async function setup(t: TestContext, options: { trial?: () => Promise<void>; npm?: (installed: string, args: string[]) => Promise<void>; appPath?: string } = {}) {
+async function setup(t: TestContext, options: { trial?: () => Promise<void>; npm?: (installed: string, args: string[]) => Promise<void>; appPath?: string; fail?: (command: string, args: string[]) => boolean } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'karva-update-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const [origin, source, installed] = ['origin', 'source', 'installed'].map(name => join(root, name));
@@ -27,7 +28,9 @@ async function setup(t: TestContext, options: { trial?: () => Promise<void>; npm
     repository: installed, appPath: options.appPath, backup: () => { backups++; }, restart: kind => { restarts.push(kind); },
     trial: options.trial ?? (async () => {}),
     run: async (command, args, extra) => {
+      if (options.fail?.(command, args)) throw Object.assign(new Error('offline'), { stderr: 'offline' });
       if (command === 'git') return git(installed, ...args);
+      if (command === 'sh') return execFileSync('sh', args, { encoding: 'utf8', env: { ...process.env, ...extra?.env }, stdio: ['ignore', 'pipe', 'ignore'] });
       calls.push([command, ...args].join(' ') + (extra?.env?.KARVA_APP_DIR ? ` → ${extra.env.KARVA_APP_DIR}` : ''));
       if (command !== 'npm') return '';
       if (options.npm) { await options.npm(installed, args); return ''; }
@@ -99,7 +102,8 @@ test('an update cut off by a power loss is undone at the next start', async t =>
   assert.equal(recover(), '');
   git(installed, 'fetch', '--quiet'); git(installed, 'merge', '--quiet', '--ff-only', 'origin/main');
   await rename(join(installed, 'node_modules'), join(installed, 'node_modules.previous')); await mkdir(join(installed, 'node_modules'));
-  await writeFile(join(installed, '.git/karva-update'), `${before}\n999999\n`);
+  await writeFile(join(installed, '.git/karva-update'), `${before}\n999999\n${head()}\nmain\n`);
+  await writeFile(join(installed, '.git/index.lock'), '');
   assert.match(recover(), /previous version is back/);
   assert.deepEqual([head(), await read('app.txt'), await read('node_modules/version')], [before, 'one', 'old']);
   assert.equal(recover(), '');
@@ -113,4 +117,41 @@ test('data backups are private, complete and limited to the three newest', async
   assert.equal((await stat(path)).mode & 0o077, 0);
   await rename(path, join(dir, 'workspace.sqlite')); await rm(join(dir, 'workspace.sqlite-wal'), { force: true }); await rm(join(dir, 'workspace.sqlite-shm'), { force: true });
   const restored = new WorkspaceDatabase(dir); assert.equal(restored.getState('note'), 'kept'); restored.close();
+});
+test('a download that stops partway restores every touched file and nothing else', async t => {
+  let installed = '';
+  const setupResult = await setup(t, { fail: (command, args) => {
+    if (command !== 'git' || args[0] !== 'merge') return false;
+    writeFileSync(join(installed, 'app.txt'), 'half written'); writeFileSync(join(installed, 'added.txt'), 'new'); writeFileSync(join(installed, '.git/index.lock'), '');
+    return true;
+  } });
+  installed = setupResult.installed; const { publish, updater, finish, read, head } = setupResult;
+  await writeFile(join(installed, 'my-notes.txt'), 'mine');
+  const before = head(); await publish('app.txt', 'two', 'Second'); const commit = await publish('added.txt', 'new', 'Third'); await updater.check();
+  assert.equal((await finish(commit)).state, 'available');
+  assert.deepEqual([head(), git(installed, 'status', '--porcelain'), await read('app.txt'), await read('my-notes.txt')], [before, '?? my-notes.txt', 'one', 'mine']);
+});
+test('a file of the user that an update would replace stops the update and is kept', async t => {
+  const { publish, updater, finish, read, installed } = await setup(t);
+  await writeFile(join(installed, 'added.txt'), 'mine'); const commit = await publish('added.txt', 'theirs', 'Adds a file'); await updater.check();
+  const status = await finish(commit);
+  assert.deepEqual([status.state, await read('added.txt')], ['available', 'mine']); assert.match(status.detail!, /added.txt already exists/);
+});
+test('recovery never moves another branch or newer work', async t => {
+  const { publish, installed, head } = await setup(t);
+  const before = head(); await publish('app.txt', 'two', 'Second'); git(installed, 'fetch', '--quiet'); git(installed, 'merge', '--quiet', '--ff-only', 'origin/main');
+  await writeFile(join(installed, '.git/karva-update'), `${before}\n999999\n${head()}\nmain\n`);
+  git(installed, 'switch', '--quiet', '-c', 'feat/mine'); await writeFile(join(installed, 'app.txt'), 'my work'); git(installed, 'commit', '--quiet', '-am', 'Mine'); const mine = head();
+  const recover = () => execFileSync('sh', [join(installed, 'scripts/recover-update.sh')], { stdio: 'pipe' });
+  assert.throws(recover, /another branch/); assert.equal(head(), mine);
+  git(installed, 'switch', '--quiet', 'main'); recover(); assert.deepEqual([head(), git(installed, 'rev-parse', 'feat/mine')], [before, mine]);
+});
+test('losing the connection keeps a known update; a failed undo is never hidden by a later check', async t => {
+  let offline = false, stuck = false;
+  const { publish, updater, finish } = await setup(t, { fail: (command, args) => (offline && args[0] === 'fetch') || (stuck && command === 'sh'), trial: async () => { throw new Error('did not start'); } });
+  offline = true; assert.equal((await updater.check()).state, 'unreachable');
+  offline = false; const commit = await publish('app.txt', 'two', 'Second'); await updater.check();
+  offline = true; const status = await updater.check(); assert.deepEqual([status.state, status.reachable, status.latest?.commit], ['available', false, commit]);
+  stuck = true; assert.equal((await finish(commit)).state, 'failed'); offline = false;
+  assert.match((await updater.check()).message!, /Ask for help/);
 });
