@@ -1,6 +1,6 @@
 # Karva
 
-Updated 2026-11-01. Phase 0 proofs and the first working profile flow are implemented; earlier dashboard/board images remain concepts.
+Updated 2026-12-24. Phase 0 proofs, the profile flow and the first job-search pipeline are implemented; earlier dashboard/board images remain concepts.
 
 ## Confirmed direction
 
@@ -8,7 +8,7 @@ Updated 2026-11-01. Phase 0 proofs and the first working profile flow are implem
 - English UI, English/German discovery and documents; Germany-focused jobs, internships and working-student roles. Role suggestions derive from each user's CV.
 - React/Vite/TypeScript frontend, local Node.js backend, eve agent runtime, SQLite and private local files. Default to one user per installation; shared-machine profile switching is not implemented yet.
 - Each user connects their own eligible ChatGPT account using the supported SIWC flow. No shared API key, automatic paid fallback, or reuse of credentials belonging to Codex/other apps.
-- AI proposes searches, searches on demand/on schedule, investigates results, deduplicates, ranks and explains matches. Documents are tailored after the user selects a job. User reviews and submits.
+- AI proposes searches, searches on demand/on schedule, investigates results, deduplicates, ranks and explains matches. Documents are tailored when the user selects a job; Karva may also prepare drafts for a few of the best new matches per day (a setting, 0 switches it off). User reviews, approves and submits.
 - Verified profile changes require acceptance. Contextual assistance stays grounded in the current profile/opportunity/document.
 - One shared CV design and one shared cover-letter design based on the supplied DOCX files; preserve the CV design and use the lightly refined letter layout. Export editable DOCX plus PDF. The old letter is a style reference only; its biographical claims must not enter the profile.
 - Cover letters follow the reference's tone, structure and flow while tailoring the narrative to the selected role and organization. Use verified evidence, specific impact, a concise progression and grounded motivation; complement the CV rather than repeat it. See DOCUMENTS.md.
@@ -29,6 +29,16 @@ Updated 2026-11-01. Phase 0 proofs and the first working profile flow are implem
 6. Europe/Berlin daily scheduling, one catch-up, no overlap, cancellation and live run reports.
 7. Visual refinement, meaningful accessibility/flow tests, macOS/Windows setup and consistent backup/restore.
 
+## Job-search pipeline
+
+One local pipeline: collect → filter → scout → match → write. It runs on demand, or hourly while Karva is open when the user switches that on, with one catch-up after sleep and never two at once.
+
+- **Sources that run automatically:** Arbeitnow, Himalayas, Adzuna (user's own keys) and public company job feeds (Greenhouse, Lever, Ashby, Personio, SmartRecruiters, Recruitee), starting from a small company list the user can change.
+- **LinkedIn and Bundesagentur:** no automatic access. Karva offers search links the user opens and accepts pasted postings. This is a stopgap; the open source requirement above is unchanged.
+- **Scout:** ChatGPT web search suggests companies and hiring posts, at most once per Berlin day. The user follows or dismisses them.
+- **Limits:** postings compared and drafts written per day are settings. A reached ChatGPT limit pauses the AI steps, not the search.
+- **Grounding:** requirements quote the posting, proof comes only from accepted facts, code calculates the score, and rules plus a second model request check every draft. Drafts are downloadable only after approval; approved versions are immutable and the submitted one is recorded.
+
 ## Phase 0 gates
 
 - The built eve runtime must work with the supported SIWC Responses endpoint. eve's development-only ChatGPT helper is not sufficient evidence.
@@ -44,4 +54,4 @@ The app's own ChatGPT connection is verified. Live streaming inference, structur
 
 The supplied documents passed a controlled DOCX-edit/render check with their original fonts and visual inspection of every final page. The CV design is preserved; the cover-letter sample has a lightly refined one-page layout. Full variable-length tailoring remains implementation work.
 
-The local React/Vite interface now supports account/model settings, DOCX import, real AI profile extraction, quoted evidence, explicit fact confirmation/correction/exclusion, versioned acceptance and editable search-track preferences. A real supplied-CV analysis completed successfully; the resulting profile remains a draft for the user to review. Automated persistence/access tests and production-browser interaction checks use separate fictional data. OS-keychain credentials, the second user's setup, full source discovery, tailored application generation, the applications board and scheduled AI workflows remain unfinished. Adzuna credentials and supported BA/LinkedIn discovery coverage remain unresolved. See PHASE-0.md for integration evidence and limits.
+The local React/Vite interface now supports account/model settings, DOCX import, real AI profile extraction, quoted evidence, explicit fact confirmation/correction/exclusion, versioned acceptance and editable search-track preferences. A real supplied-CV analysis completed successfully; the resulting profile remains a draft for the user to review. Automated persistence/access tests and production-browser interaction checks use separate fictional data. The job search, comparison, document drafts, application tracking and hourly schedule are built and covered by tests with invented people and stand-ins for ChatGPT and the job sources; a full search with a real account, and the layout of documents made from the real templates, still have to be checked. OS-keychain credentials, the second user's setup, PDF export and automatic BA/LinkedIn discovery remain unfinished. Adzuna needs the user's own keys. See PHASE-0.md for integration evidence and limits.

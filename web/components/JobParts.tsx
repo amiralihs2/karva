@@ -1,0 +1,49 @@
+import { useState } from 'react';
+import { ArrowUpRight, ChevronDown } from 'lucide-react';
+import type { SearchTrack } from '../../src/domain.ts';
+import type { JobSummary, Stage } from '../../src/jobs/types.ts';
+import { trackNames } from '../../src/facts.ts';
+import { applicationStages, dueState, isFresh, jobAge, searchLinks, stageLabels, verdictBadges } from '../jobs.ts';
+import type { JobsController } from '../useJobs.ts';
+
+type Verdict = keyof typeof verdictBadges;
+export function Score({ match, large }: { match?: { score: number; verdict: Verdict }; large?: boolean }) {
+  return <span className={`score ${match?.verdict ?? 'none'} ${large ? 'large' : ''}`}>{match ? <><span className="visually-hidden">Score </span>{Math.round(match.score)}<span className="visually-hidden"> of 100</span></> : <span aria-hidden="true">–</span>}</span>;
+}
+export function VerdictBadge({ verdict }: { verdict?: Verdict }) {
+  const [label, tone] = verdict ? verdictBadges[verdict] : ['Not checked yet', ''];
+  return <span className={`badge ${tone}`}>{label}</span>;
+}
+export function JobMeta({ job }: { job: JobSummary }) {
+  return <p className="job-meta">{isFresh(job) ? <strong>New</strong> : null}<span>{job.company}</span>{job.location || job.remote ? <span>{[job.location, job.remote && !/remote/i.test(job.location) ? 'remote' : ''].filter(Boolean).join(', ')}</span> : null}<span className="age">{jobAge(job)}</span></p>;
+}
+export function DueBadge({ date }: { date: string }) {
+  const { label, due } = dueState(date);
+  return <span className={`badge ${due ? 'warning' : ''}`}>{label}</span>;
+}
+
+/** A menu instead of dragging, so moving an application works the same with mouse, keyboard and touch. */
+export function StageSelect({ job, jobs, onMoved, id }: { job: { id: string; title: string; stage: Stage }; jobs: JobsController; onMoved?: () => void; id?: string }) {
+  const options: Stage[] = applicationStages.includes(job.stage) ? applicationStages : [job.stage, ...applicationStages];
+  return <div className="select small"><select id={id ?? `stage-${job.id}`} aria-label={`Stage of ${job.title}`} value={job.stage} disabled={jobs.busy(`job:${job.id}`)}
+    onChange={event => { void jobs.change(job.id, { stage: event.target.value as Stage }).then(saved => { if (saved) onMoved?.(); }); }}>
+    {options.map(stage => <option key={stage} value={stage}>{stageLabels[stage]}</option>)}</select><ChevronDown /></div>;
+}
+
+export function OtherSites({ tracks, onAdd }: { tracks: SearchTrack[]; onAdd: () => void }) {
+  return <section className="card" aria-labelledby="other-sites-title"><header className="card-head"><div><h2 className="card-title" id="other-sites-title">Search other sites</h2>
+    <p>Karva doesn’t read LinkedIn or Arbeitsagentur. Open a search with jobs from the last 24 hours, then paste the good ones here.</p></div></header>
+    <ul className="rows">{tracks.map(track => { const links = searchLinks(track), { name } = trackNames(track); return <li key={track.id} className="site-row"><strong>{name}</strong>
+      <div className="actions"><a className="link" href={links.linkedin} target="_blank" rel="noreferrer" aria-label={`Search LinkedIn for ${name}`}>LinkedIn<ArrowUpRight /></a>
+        <a className="link" href={links.agency} target="_blank" rel="noreferrer" aria-label={`Search Arbeitsagentur for ${name}`}>Arbeitsagentur<ArrowUpRight /></a></div></li>; })}</ul>
+    {tracks.length ? null : <p className="card-empty">Search links appear when you have <a href="#/tracks">approved a search track</a>.</p>}
+    <div className="card-foot"><button className="button secondary small" onClick={onAdd}>Paste a job</button></div>
+  </section>;
+}
+
+/** Keeps long lists fast: only one page of rows is drawn until the user asks for more. */
+export function useShown(size: number, resetKey: string) {
+  const [state, setState] = useState({ key: resetKey, count: size });
+  const count = state.key === resetKey ? state.count : size;
+  return { count, more: () => setState({ key: resetKey, count: count + size }) };
+}

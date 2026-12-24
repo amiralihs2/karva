@@ -3,7 +3,8 @@ import { ArrowUpRight, ChevronDown, Download, Menu, Moon, Sun } from 'lucide-rea
 import { Dialog } from './Primitives.tsx';
 import type { Connection } from '../../src/domain.ts';
 
-export const pageLabels = { home: 'Home', profile: 'Profile', tracks: 'Search tracks', settings: 'Settings' };
+const navigation = { home: 'Home', jobs: 'Jobs', applications: 'Applications', profile: 'Profile', tracks: 'Search tracks', settings: 'Settings' };
+export const pageLabels = { ...navigation, writing: 'Writing prompts' };
 export type Page = keyof typeof pageLabels;
 const darkPreference = window.matchMedia('(prefers-color-scheme: dark)');
 function savedTheme() {
@@ -18,7 +19,7 @@ export function Shell({ page, updateReady, connection, busy, onDisconnect, child
   const [systemDark, setSystemDark] = useState(darkPreference.matches);
   const [disconnecting, setDisconnecting] = useState(false);
   const account = useRef<HTMLDetailsElement>(null);
-  const navigation = useRef<HTMLDetailsElement>(null);
+  const compactMenu = useRef<HTMLDetailsElement>(null);
   const dark = theme ? theme === 'dark' : systemDark;
   useEffect(() => {
     const sync = () => setSystemDark(darkPreference.matches);
@@ -29,7 +30,7 @@ export function Shell({ page, updateReady, connection, busy, onDisconnect, child
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0e171c' : '#f5f7f8');
   }, [dark]);
-  useEffect(() => { for (const menu of [account, navigation]) if (menu.current) menu.current.open = false; }, [page]);
+  useEffect(() => { for (const menu of [account, compactMenu]) if (menu.current) menu.current.open = false; }, [page]);
   const toggleTheme = () => {
     const next = dark ? 'light' : 'dark';
     setTheme(next);
@@ -38,8 +39,8 @@ export function Shell({ page, updateReady, connection, busy, onDisconnect, child
 
   const themeLabel = dark ? 'Switch to light mode' : 'Switch to dark mode';
   const themeButton = <button type="button" className="icon-button" onClick={toggleTheme} title={themeLabel} aria-label={themeLabel}>{dark ? <Sun /> : <Moon />}</button>;
-  const navigationLinks = (onClick?: () => void) => (Object.entries(pageLabels) as [Page, string][]).map(([id, label]) =>
-    <a key={id} href={`#/${id}`} aria-current={page === id ? 'page' : undefined} onClick={onClick}>{label}</a>);
+  const navigationLinks = (onClick?: () => void) => (Object.entries(navigation) as [Page, string][]).map(([id, label]) =>
+    <a key={id} href={`#/${id}`} aria-current={page === id ? 'page' : page === 'writing' && id === 'settings' ? 'true' : undefined} onClick={onClick}>{label}</a>);
 
   return <div className="app-shell">
     <a href="#main" className="skip-link" onClick={event => {
@@ -78,7 +79,7 @@ export function Shell({ page, updateReady, connection, busy, onDisconnect, child
               </> : null}
             </div>
           </details>
-          <details className="menu compact-nav" ref={navigation} onBlur={event => {
+          <details className="menu compact-nav" ref={compactMenu} onBlur={event => {
             if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
           }} onKeyDown={event => {
             if (event.key !== 'Escape' || !event.currentTarget.open) return;
@@ -86,13 +87,13 @@ export function Shell({ page, updateReady, connection, busy, onDisconnect, child
             event.currentTarget.querySelector('summary')?.focus();
           }}>
             <summary className="icon-button" aria-label="Workspace menu"><Menu /></summary>
-            <nav className="menu-panel" aria-label="Workspace navigation">{navigationLinks(() => { if (navigation.current) navigation.current.open = false; })}</nav>
+            <nav className="menu-panel" aria-label="Workspace navigation">{navigationLinks(() => { if (compactMenu.current) compactMenu.current.open = false; })}</nav>
           </details>
         </div>
       </div>
     </header>
     {disconnecting ? <Dialog title="Disconnect ChatGPT?" onClose={() => setDisconnecting(false)}>
-      <p>Your CV, profile, and search tracks will stay in Karva. You can reconnect ChatGPT from Settings.</p>
+      <p>Your CV, profile, jobs and documents stay in Karva. Karva can’t check jobs or write documents until you reconnect. You can reconnect ChatGPT from Settings.</p>
       <div className="actions"><button className="button secondary" onClick={() => setDisconnecting(false)}>Cancel</button>
         <button className="button primary" disabled={busy} onClick={() => { void onDisconnect().then(() => setDisconnecting(false)); }}>Disconnect ChatGPT</button></div>
     </Dialog> : null}

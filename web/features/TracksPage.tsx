@@ -72,7 +72,7 @@ function TrackList({ profile, controller }: { profile: Profile; controller: Work
         </li>;
       })}
     </ul>
-    <p className="card-note"><span>Karva can’t search for jobs yet. Your tracks will be used when that’s ready.</span></p>
+    <p className="card-note"><span>Karva searches for jobs in your approved tracks.</span><a className="link" href="#/jobs">Go to jobs <ArrowRight /></a></p>
     {removing ? <Dialog title={`Remove “${trackNames(removing).name}”?`} error={controller.error} onClose={() => setRemoving(undefined)}><p className="helper">This deletes the track. Pause it instead if you might want it later.</p>
       <div className="actions"><button className="button secondary" onClick={() => setRemoving(undefined)}>Cancel</button><button className="button primary" disabled={busy} onClick={() => { void store(tracks.filter(track => track.id !== removing.id)).then(saved => { if (saved) { setRemoving(undefined); focusSoon('tracks-title'); } }); }}>Remove track</button></div></Dialog> : null}
   </section>;

@@ -54,6 +54,11 @@ export class WorkspaceDatabase {
     if (!row) return undefined;
     return { id: String(row.id), filename: String(row.filename), sha256: String(row.sha256), text: String(row.text), characters: String(row.text).length, createdAt: String(row.created_at) };
   }
+  /** The bytes of an imported file, exactly as the user chose it. */
+  original(id: string): Buffer | undefined {
+    const row = this.db.prepare('SELECT original FROM documents WHERE id = ?').get(id);
+    return row ? Buffer.from(row.original as Uint8Array) : undefined;
+  }
   addDocument(doc: CvDocument, original: Buffer) {
     this.db.exec('BEGIN IMMEDIATE');
     try {

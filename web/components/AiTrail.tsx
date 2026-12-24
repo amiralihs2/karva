@@ -18,6 +18,6 @@ export function AiTrail({ run, onCancel, onRetry, busy }: { run?: AnalysisRun; o
         {running ? <div className="actions"><button className="button secondary small" disabled={busy} onClick={onCancel}><Square />Cancel</button></div> : null}
         {failed ? <div className="actions"><button className="button secondary small" onClick={onRetry} disabled={busy}><RotateCcw />Try again</button></div> : null}
       </div> : null}</div>
-    <p className="card-note"><span>Your files stay on this computer. Your CV text goes to ChatGPT only when you start an analysis.</span></p>
+    <p className="card-note"><span>Your files stay on this computer. ChatGPT gets the text of your CV when you start an analysis and when Karva writes documents for a job.</span></p>
   </section>;
 }

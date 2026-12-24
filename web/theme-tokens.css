@@ -75,6 +75,13 @@
   --touch-size: 44px;
   --row-actions: 192px;
   --tag-input-min: 120px;
+  --score-size: 40px;
+  --score-large: 52px;
+  --job-actions: 118px;
+  --job-badges: 148px;
+  --number-input: 96px;
+  --textarea-tall: 240px;
+  --select-track: 220px;
   --dropzone-height: 160px;
   --loading-height: 240px;
   --backdrop: rgb(14 23 28 / 55%);

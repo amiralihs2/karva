@@ -1,0 +1,147 @@
+import { z } from 'zod';
+
+// Shared by the server and the interface: no Node imports here.
+
+/** Career-page systems with a public, documented, key-free job feed. */
+export const boardProviders = ['greenhouse', 'lever', 'ashby', 'personio', 'smartrecruiters', 'recruitee'] as const;
+export type BoardProvider = typeof boardProviders[number];
+export const slugPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/;
+export type Company = {
+  id: string; name: string; provider: BoardProvider; slug: string; origin: 'starter' | 'scout' | 'user';
+  enabled: boolean; checkedAt?: string; openJobs?: number; error?: string;
+};
+
+/** One posting exactly as a source returned it, reduced to plain text. */
+export type Posting = {
+  source: string; sourceId: string; url: string; title: string; company: string; location: string; remote: boolean;
+  description: string; postedAt?: string; companyId?: string;
+};
+export type SourceReport = { source: string; status: 'ok' | 'failed'; fetched: number; kept: number; error?: string };
+
+export const stages = ['new', 'saved', 'preparing', 'applied', 'interview', 'offer', 'rejected', 'withdrawn', 'dismissed'] as const;
+export type Stage = typeof stages[number];
+/** The stages shown under My applications, in order. */
+export const applicationStages = ['saved', 'preparing', 'applied', 'interview', 'offer', 'rejected', 'withdrawn'] as const;
+
+/** What the matcher model returns for one posting. */
+export const matchOutputSchema = z.object({
+  jobId: z.string().max(60),
+  summary: z.string().max(400),
+  requirements: z.array(z.object({
+    requirement: z.string().max(200),
+    quote: z.string().max(400),
+    importance: z.enum(['must', 'nice']),
+    status: z.enum(['met', 'partly', 'gap', 'unknown']),
+    factIds: z.array(z.string().max(60)).max(5),
+    note: z.string().max(300),
+  })).max(14),
+  blockers: z.array(z.object({ reason: z.string().max(200), quote: z.string().max(400) })).max(4),
+  postingLanguage: z.enum(['English', 'German', 'Other']),
+});
+export type MatchOutput = z.infer<typeof matchOutputSchema>;
+export type Requirement = MatchOutput['requirements'][number];
+export type Match = {
+  /** Computed by code from the checked requirements, never by the model. */
+  score: number; verdict: 'apply' | 'maybe' | 'skip';
+  summary: string; requirements: Requirement[]; blockers: MatchOutput['blockers']; postingLanguage: MatchOutput['postingLanguage'];
+  profileKey: string; model: string; at: string;
+};
+
+export type JobEvent = { at: string; message: string };
+export type Job = {
+  id: string; key: string; source: string; sourceId: string; url: string; title: string; company: string; location: string; remote: boolean;
+  description: string; postedAt?: string; foundAt: string; lastSeenAt: string; companyId?: string;
+  alsoOn: { source: string; url: string }[]; trackIds: string[];
+  /** 0–100 from the keyword filter; decides which postings the matcher reads first. */
+  relevance: number;
+  match?: Match; matchError?: string;
+  stage: Stage; notes: string; nextAction: string; nextActionAt?: string; appliedAt?: string; history: JobEvent[];
+};
+export type JobSummary = Omit<Job, 'description' | 'match' | 'history'> & {
+  match?: Pick<Match, 'score' | 'verdict' | 'summary'> & { stale: boolean; gaps: number }; draft?: { id: string; approved: boolean; issues: number };
+};
+
+export const languages = ['English', 'German'] as const;
+export type Language = typeof languages[number];
+export const promptKinds = ['cv', 'letter'] as const;
+export type PromptKind = typeof promptKinds[number];
+export type WritingPrompt = { id: string; kind: PromptKind; name: string; text: string; builtin: boolean; isDefault: boolean };
+export const promptInputSchema = z.object({ kind: z.enum(promptKinds), name: z.string().trim().min(1).max(60), text: z.string().trim().min(20).max(6000) });
+
+/** What the writer model returns. CV edits address the paragraphs of the user's own DOCX by index. */
+export const writerOutputSchema = z.object({
+  cvEdits: z.array(z.object({
+    paragraph: z.number().int().min(0).max(2000), action: z.enum(['rewrite', 'remove']),
+    text: z.string().max(900), factIds: z.array(z.string().max(60)).max(6), reason: z.string().max(200),
+  })).max(24),
+  letter: z.object({
+    subject: z.string().min(1).max(160), greeting: z.string().min(1).max(120),
+    paragraphs: z.array(z.object({ text: z.string().min(1).max(1400), factIds: z.array(z.string().max(60)).max(8), postingQuote: z.string().max(400) })).min(2).max(7),
+    closing: z.string().min(1).max(120),
+  }),
+  missing: z.array(z.string().max(250)).max(5),
+});
+export type WriterOutput = z.infer<typeof writerOutputSchema>;
+/** What the independent checker model returns. */
+export const checkerOutputSchema = z.object({
+  issues: z.array(z.object({ where: z.string().max(40), quote: z.string().max(300), problem: z.string().max(300) })).max(20),
+});
+/** where: "cv:<paragraph>", "letter:<paragraph index>", "letter:subject", "letter:greeting" or "letter:closing". */
+export type DraftIssue = { where: string; quote: string; problem: string; by: 'code' | 'checker' };
+export type CvEdit = WriterOutput['cvEdits'][number] & { original: string };
+export type Draft = {
+  id: string; jobId: string; revision: number; createdAt: string; updatedAt: string; language: Language; model: string; documentId: string; profileKey: string;
+  /** Copies, so a later prompt edit never changes what a draft says about itself. */
+  prompts: Record<PromptKind, { id: string; name: string }>;
+  cvEdits: CvEdit[]; letter: WriterOutput['letter']; missing: string[]; issues: DraftIssue[];
+  /** The checker did not finish, so only the code checks ran. */
+  uncheckedByAi?: boolean; approvedAt?: string; submittedAt?: string;
+};
+export const draftPatchSchema = z.object({
+  revision: z.number().int().nonnegative(),
+  cvEdits: z.array(z.object({ paragraph: z.number().int().nonnegative(), action: z.enum(['rewrite', 'remove', 'keep']), text: z.string().trim().max(900) })).max(24),
+  letter: z.object({ subject: z.string().trim().min(1).max(160), greeting: z.string().trim().min(1).max(120), paragraphs: z.array(z.string().trim().min(1).max(1400)).min(1).max(8), closing: z.string().trim().min(1).max(120) }),
+});
+
+export const scoutOutputSchema = z.object({
+  companies: z.array(z.object({ name: z.string().max(100), careersUrl: z.string().max(400), reason: z.string().max(250) })).max(12),
+  posts: z.array(z.object({ title: z.string().max(160), company: z.string().max(100), url: z.string().max(400), location: z.string().max(100), reason: z.string().max(250), postedAt: z.string().max(40) })).max(12),
+});
+export type Lead = {
+  id: string; kind: 'company' | 'post'; title: string; company: string; url: string; location: string; reason: string; foundAt: string;
+  status: 'new' | 'followed' | 'dismissed'; board?: { provider: BoardProvider; slug: string; openJobs: number };
+  /** The address appeared in the web-search sources, so the model did not make it up. */
+  seenInSearch: boolean;
+};
+
+export const settingsSchema = z.object({
+  /** Hourly search while Karva is open. */
+  automatic: z.boolean(),
+  /** How many postings the matcher may read per day, and how many top matches get documents per day. */
+  matchesPerDay: z.number().int().min(0).max(100), draftsPerDay: z.number().int().min(0).max(10),
+  scoutDaily: z.boolean(), maxAgeDays: z.number().int().min(1).max(60),
+  sources: z.object({ arbeitnow: z.boolean(), himalayas: z.boolean(), adzuna: z.boolean(), companies: z.boolean() }),
+});
+export type JobSettings = z.infer<typeof settingsSchema>;
+export const defaultSettings: JobSettings = { automatic: false, matchesPerDay: 30, draftsPerDay: 3, scoutDaily: true, maxAgeDays: 21, sources: { arbeitnow: true, himalayas: true, adzuna: true, companies: true } };
+
+export type PipelineStep = 'collect' | 'filter' | 'scout' | 'match' | 'write';
+export type SearchRun = {
+  id: string; status: 'running' | 'completed' | 'failed' | 'cancelled'; trigger: 'user' | 'schedule'; step: PipelineStep;
+  startedAt: string; finishedAt?: string; sources: SourceReport[]; found: number; added: number; matched: number; drafted: number; leads: number;
+  /** Plain sentences for the user: what was skipped or could not run, and why. */
+  notes: string[]; error?: string;
+};
+export type JobsSnapshot = {
+  jobs: JobSummary[]; run?: SearchRun; settings: JobSettings; companies: Company[]; leads: Lead[]; prompts: WritingPrompt[];
+  /** Work in progress for single jobs, by job id. */
+  working: Record<string, 'matching' | 'writing'>;
+  usedToday: { matches: number; drafts: number }; adzunaReady: boolean;
+  /** Why searching is impossible right now, in words for the user. */
+  blocked?: string; nextSearchAt?: string;
+};
+export type JobDetail = {
+  job: Job; stale: boolean; draft?: Draft; draftVersions: { id: string; createdAt: string; approved: boolean; submitted: boolean; prompts: string }[];
+  /** Accepted facts by id, so requirements can show their proof. */
+  facts: Record<string, { label: string; value: string }>;
+};

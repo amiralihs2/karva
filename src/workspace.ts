@@ -25,6 +25,8 @@ export class WorkspaceService {
   readonly store: CredentialStore;
   /** Completed sign-ins since start; lets the interface tell a new sign-in from a routine token refresh. */
   signIns = 0;
+  /** Set by the job search: stops a scheduled search, or explains why work the user started has to finish first. */
+  makeRoom?: () => Promise<void>;
   constructor(readonly dir: string, private analyze = extractProfile) {
     this.database = new WorkspaceDatabase(dir);
     this.store = new CredentialStore(dir);
@@ -52,6 +54,8 @@ export class WorkspaceService {
     if (this.active) throw new AppError(409, 'Wait for analysis to finish, or cancel it before importing another CV.');
     // Parse before writing: invalid uploads cannot displace an existing document or draft.
     const document = await readCv(buffer, filename);
+    await this.makeRoom?.();
+    if (this.active) throw new AppError(409, 'Wait for analysis to finish, or cancel it before importing another CV.');
     this.database.addDocument(document, buffer);
     return document;
   }
@@ -61,6 +65,9 @@ export class WorkspaceService {
     if (!document) throw new AppError(400, 'Import your CV first.');
     const credentials = await loadCredentials(this.dir);
     if (!credentials?.model) throw new AppError(400, 'Connect ChatGPT and choose a model in Settings first.');
+    // Last, so that nothing else can start between this and marking the analysis as running.
+    await this.makeRoom?.();
+    if (this.active) throw new AppError(409, 'An analysis is already running.');
     const run: AnalysisRun = {
       id: randomUUID(), documentId: document.id, status: 'running', stage: 'reading', model: credentials.model,
       createdAt: new Date().toISOString(), events: [{ at: new Date().toISOString(), message: 'CV text read locally. Original document kept unchanged.' }],
@@ -102,6 +109,7 @@ export class WorkspaceService {
   }
   async disconnect() {
     if (this.active) throw new AppError(409, 'Wait for analysis to finish before disconnecting.');
+    await this.makeRoom?.();
     await withCredentialLock(async () => {
       await unlink(join(this.dir, 'credentials.json')).catch(error => {
         if (error.code !== 'ENOENT') throw error;

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { AppError, type UpdateStatus } from './domain.ts';
 import { prepareDataDir } from './storage.ts';
 import { suppliedCv, suppliedCvPreview, maxCvBytes } from './documents.ts';
+import { JobService } from './jobs/service.ts';
 import type { Updater } from './update.ts';
 import { WorkspaceService } from './workspace.ts';
 import { authorizationUrl, callbackCode, completeAuthorization, hostId, loadCredentials, newAttempt, type AuthorizationAttempt } from './siwc.ts';
@@ -26,16 +27,56 @@ async function jsonBody(request: IncomingMessage, limit = 200_000): Promise<unkn
   catch { throw new AppError(400, 'This request could not be read.'); }
 }
 const reply = (response: ServerResponse, status: number, body: unknown) => { response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }).end(JSON.stringify(body)); };
+/** Everything under /api/jobs, /api/drafts, /api/companies, /api/leads and /api/prompts. Returns false for other addresses. */
+async function jobRoutes(jobs: JobService, request: IncomingMessage, response: ServerResponse, path: string): Promise<boolean> {
+  const route = `${request.method} ${path}`;
+  const body = () => jsonBody(request);
+  if (route === 'GET /jobs') { reply(response, 200, jobs.snapshot()); return true; }
+  if (route === 'POST /jobs') { reply(response, 201, jobs.addJob(await body())); return true; }
+  if (route === 'POST /jobs/search') { reply(response, 202, await jobs.startSearch('user')); return true; }
+  if (route === 'POST /jobs/search/cancel') { jobs.cancelSearch(); reply(response, 202, {}); return true; }
+  if (route === 'PATCH /jobs/settings') { reply(response, 200, jobs.updateSettings(await body())); return true; }
+  if (route === 'POST /companies') { reply(response, 201, await jobs.addCompany(await body())); return true; }
+  if (route === 'POST /prompts') { reply(response, 201, jobs.addPrompt(await body())); return true; }
+  const item = /^(GET|POST|PATCH|DELETE) \/(jobs|drafts|companies|leads|prompts)\/([a-z0-9-]{1,60})(?:\/(match|draft|approve|default|cv\.docx|letter\.docx))?$/.exec(route);
+  if (!item) return false;
+  const [, method, area, id, action = ''] = item;
+  // Only the built-in writing styles have a readable id.
+  if (area !== 'prompts' && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) return false;
+  switch (`${method} ${area} ${action}`.trim()) {
+    case 'GET jobs': reply(response, 200, jobs.detail(id)); return true;
+    case 'PATCH jobs': reply(response, 200, jobs.updateJob(id, await body())); return true;
+    case 'POST jobs match': await jobs.requestMatch(id); reply(response, 202, {}); return true;
+    case 'POST jobs draft': await jobs.requestDraft(id, await body()); reply(response, 202, {}); return true;
+    case 'GET drafts': reply(response, 200, jobs.draft(id)); return true;
+    case 'PATCH drafts': reply(response, 200, await jobs.updateDraft(id, await body())); return true;
+    case 'POST drafts approve': reply(response, 200, jobs.approveDraft(id, await body())); return true;
+    case 'GET drafts cv.docx': case 'GET drafts letter.docx': {
+      const { file, disposition } = await jobs.download(id, action === 'cv.docx' ? 'cv' : 'letter');
+      response.writeHead(200, { 'content-type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'content-length': file.length, 'content-disposition': disposition }).end(file); return true;
+    }
+    case 'PATCH companies': reply(response, 200, jobs.updateCompany(id, await body())); return true;
+    case 'DELETE companies': jobs.removeCompany(id); reply(response, 200, {}); return true;
+    case 'POST leads': reply(response, 200, jobs.updateLead(id, await body())); return true;
+    case 'PATCH prompts': reply(response, 200, jobs.updatePrompt(id, await body())); return true;
+    case 'POST prompts default': reply(response, 200, jobs.defaultPrompt(id)); return true;
+    case 'DELETE prompts': jobs.removePrompt(id); reply(response, 200, {}); return true;
+  }
+  return false;
+}
 function authResult(response: ServerResponse, success: boolean) {
   // Commit a local page before navigation: a cross-site redirect chain can omit a Strict cookie.
   // This also leaves a readable recovery action when a popup cannot return automatically.
   response.writeHead(success ? 200 : 400, { 'content-type': 'text/html; charset=utf-8' }).end(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Karva · ${success ? 'Connected' : 'Connection incomplete'}</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:520px;margin:12vh auto;padding:24px;color:#17212a}h1{font-size:26px}a{display:inline-block;margin-top:16px;padding:10px 18px;background:#1c2832;color:white;border-radius:6px;text-decoration:none}</style><h1>${success ? 'ChatGPT connected' : 'Connection incomplete'}</h1><p>${success ? 'Your ChatGPT connection is saved in your local workspace.' : 'Sign-in could not be verified or plan usage was not enabled. Your previous connection was kept. Return to Settings to try again.'}</p><a href="/#/settings">Return to Karva</a></html>`);
 }
 
-export async function createWorkspaceApp(options: { dir: string; port?: number; dev?: boolean; service?: WorkspaceService; updater?: (service: WorkspaceService) => Updater }) {
+export async function createWorkspaceApp(options: { dir: string; port?: number; dev?: boolean; service?: WorkspaceService; jobs?: (service: WorkspaceService) => JobService; updater?: (service: WorkspaceService) => Updater }) {
   const dir = await prepareDataDir(options.dir);
   const service = options.service ?? new WorkspaceService(dir);
+  const adzuna = { appId: process.env.JOB_AGENT_ADZUNA_APP_ID ?? '', appKey: process.env.JOB_AGENT_ADZUNA_APP_KEY ?? '' };
+  const jobs = options.jobs?.(service) ?? new JobService(service, adzuna.appId && adzuna.appKey ? { adzuna } : {});
   const updater = options.updater?.(service);
+  jobs.updating = () => !!updater?.installing;
   const launchSecret = randomBytes(32).toString('base64url');
   const sessionSecret = randomBytes(32).toString('base64url');
   let origin = '';
@@ -84,7 +125,8 @@ export async function createWorkspaceApp(options: { dir: string; port?: number; 
       if (url.pathname === '/api/update/check' && request.method === 'POST') { reply(response, 200, !updater ? noUpdates : updater.installing ? updater.snapshot() : await updater.check()); return; }
       if (updater && url.pathname === '/api/update/install' && request.method === 'POST') {
         const { commit } = z.object({ commit: z.string().regex(/^[0-9a-f]{40,64}$/) }).parse(await jsonBody(request));
-        if (service.analysing || authorizationCompleting) throw new AppError(409, 'Wait until Karva has finished what it’s doing, then update.');
+        const wait = () => { if (service.analysing || authorizationCompleting) throw new AppError(409, 'Wait until Karva has finished what it’s doing, then update.'); };
+        wait(); await jobs.makeRoom(); wait();
         updater.install(commit); reply(response, 202, updater.snapshot()); return;
       }
       if (updater?.installing && request.method !== 'GET') throw new AppError(409, 'Karva is updating. Try again when it has restarted.');
@@ -140,6 +182,7 @@ export async function createWorkspaceApp(options: { dir: string; port?: number; 
         }, dir);
         reply(response, 200, { model: body.model }); return;
       }
+      if (url.pathname.startsWith('/api/') && await jobRoutes(jobs, request, response, url.pathname.slice('/api'.length))) return;
       if (url.pathname.startsWith('/api/')) throw new AppError(404, 'This action is not available.');
       if (!['GET', 'HEAD'].includes(request.method ?? '')) throw new AppError(405, 'This method is not supported.');
       if (vite) { vite.middlewares(request, response, () => reply(response, 404, { error: 'Page not found.' })); return; }
@@ -163,11 +206,11 @@ export async function createWorkspaceApp(options: { dir: string; port?: number; 
   }
   try {
     await new Promise<void>((resolveListen, reject) => { server.once('error', reject); server.listen(options.port ?? 0, '127.0.0.1', resolveListen); });
-  } catch (error) { await vite?.close(); await service.close(); throw error; }
+  } catch (error) { await vite?.close(); await jobs.close(); await service.close(); throw error; }
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Could not open local workspace.');
   origin = `http://127.0.0.1:${address.port}`;
-  return { server, service, updater, origin, launchUrl: `${origin}/launch/${launchSecret}`,
-    close: async () => { await updater?.stop(); await service.close(); await vite?.close(); server.closeAllConnections(); await new Promise<void>((done, reject) => server.close(error => error ? reject(error) : done())); },
+  return { server, service, jobs, updater, origin, launchUrl: `${origin}/launch/${launchSecret}`,
+    close: async () => { await updater?.stop(); await jobs.close(); await service.close(); await vite?.close(); server.closeAllConnections(); await new Promise<void>((done, reject) => server.close(error => error ? reject(error) : done())); },
   };
 }

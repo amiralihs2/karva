@@ -85,4 +85,5 @@ try {
   });
   openInBrowser(app.launchUrl);
   app.updater?.start();
+  app.jobs.start();
 } catch (error) { await shutdown(); console.error(error instanceof Error ? error.message : 'Could not start Karva.'); process.exitCode = 1; }
