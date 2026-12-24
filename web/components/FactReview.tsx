@@ -73,6 +73,8 @@ export function FactReview({ controller, draft, document, children }: { controll
   const marked = sourced.length > 1 ? sourced.map(field => field.value) : undefined;
   const quoted = fact ? fact.evidence.replace(/\s+/g, ' ').toLowerCase() : '';
   const inQuote = (value: string) => quoted.includes(value.replace(/\s+/g, ' ').toLowerCase());
+  // Undoing a fact on a finished profile reopens the card at that fact.
+  useEffect(() => { if (!complete && nextPending) setCategory(nextPending.category); }, [complete]);
   const disabled = controller.busy || controller.running;
   const update = async (selected: Fact, value: string, keyboard: boolean, status: Fact['status'] = 'accepted') => {
     if (disabled) return;
